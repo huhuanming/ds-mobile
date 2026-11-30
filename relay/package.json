@@ -1,0 +1,14 @@
+{
+  "name": "ds-mobile-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hardened local-first zero-trust WebSocket relay compatible with ds-bot / dsh Noise_IK protocol",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/relay.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}

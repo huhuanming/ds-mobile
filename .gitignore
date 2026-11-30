@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+*.log
+*.tmp
+
+# Xcode & local signing overrides
+ios/DSMobile.xcodeproj/
+ios/DSMobile/Info.plist
+ios/local.yml
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
