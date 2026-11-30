@@ -22,6 +22,7 @@ final class AppStore: ObservableObject {
     @Published var isLoadingEarlier = false
     @Published var hasMoreMessages = false
     @Published var isSending = false
+    @Published var isSyncing = false
     @Published var bannerError: String?
     @Published var botDetails: [String: BotRuntimeDetail] = [:]
     @Published var lastReadAt: [String: Double] = (UserDefaults.standard.dictionary(forKey: "dsmobile.lastReadAt") as? [String: Double]) ?? [:]
@@ -44,11 +45,13 @@ final class AppStore: ObservableObject {
         lastReadAt[id] = ts
         UserDefaults.standard.set(lastReadAt, forKey: "dsmobile.lastReadAt")
         NotificationManager.shared.updateBadgeCount(totalUnreadCount + approvals.count)
+        reconcileLivePolling()
     }
 
     private var client: RelayClient?
     private var refreshTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var livePollTask: Task<Void, Never>?
     private var reconnectAttempts = 0
     private var lastRevision: Int?
     private var lastLiveKey: String?
@@ -132,11 +135,54 @@ final class AppStore: ObservableObject {
             if !isConnected {
                 reconnect()
             } else {
-                Task { await refreshState(forceFull: false) }
+                // Probe connection liveness after returning from background:
+                // if iOS suspended the socket silently, reconnect within 3.5s instead of waiting 20s.
+                isSyncing = true
+                Task { [weak self] in
+                    guard let self else { return }
+                    let alive = await self.probeAndRefresh(timeoutSeconds: 3.5)
+                    self.isSyncing = false
+                    if !alive {
+                        self.reconnect()
+                    }
+                }
             }
         } else if phase == .background {
+            livePollTask?.cancel()
             BackgroundSyncManager.shared.scheduleNextRefresh()
         }
+    }
+
+    private func probeAndRefresh(timeoutSeconds: Double) async -> Bool {
+        guard let client, isConnected else { return false }
+        let ok = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { @MainActor in
+                do {
+                    var payload: [String: JSONValue] = ["avatars": .string("ref")]
+                    if let rev = self.lastRevision { payload["since"] = .number(Double(rev)) }
+                    if let lk = self.lastLiveKey { payload["live"] = .string(lk) }
+                    let res = try await client.callBot(endpoint: "state", payload: payload)
+                    if res["ok"]?.boolValue == true, let value = res["value"] {
+                        self.parseState(value)
+                        if let conv = self.activeConversation {
+                            await self.loadMessages(for: conv, silent: true)
+                        }
+                        return true
+                    }
+                    return false
+                } catch {
+                    return false
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        return ok
     }
 
     func clearCache() {
@@ -306,7 +352,7 @@ final class AppStore: ObservableObject {
             }
 
         case "revision", "live", "state":
-            scheduleRefresh(includeActiveChat: false)
+            scheduleRefresh(includeActiveChat: activeConversation != nil)
 
         case "notice":
             let sender = data["name"]?.stringValue ?? "DS Bot"
@@ -375,6 +421,45 @@ final class AppStore: ObservableObject {
         }
 
         Task { await loadMessages(for: conv, silent: !self.messages.isEmpty) }
+        reconcileLivePolling()
+    }
+
+    func closeConversation() {
+        activeConversation = nil
+        livePollTask?.cancel()
+        livePollTask = nil
+    }
+
+    private func isConversationWorking(_ conv: ActiveConversation) -> Bool {
+        switch conv.kind {
+        case .bot: return bots.first(where: { $0.id == conv.id })?.isWorking ?? false
+        case .room: return rooms.first(where: { $0.id == conv.id })?.isWorking ?? false
+        case .agent: return agents.first(where: { $0.id == conv.id })?.isWorking ?? false
+        }
+    }
+
+    /// Keeps DSH Agents, Group Chats, and tool-heavy Bot turns updating live every 1.5s while busy.
+    private func reconcileLivePolling() {
+        guard let conv = activeConversation, isConnected, (isConversationWorking(conv) || isSending) else {
+            livePollTask?.cancel()
+            livePollTask = nil
+            return
+        }
+        if livePollTask != nil { return }
+        livePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, let self, let active = self.activeConversation, self.isConnected else { break }
+                if !self.isStreaming {
+                    await self.loadMessages(for: active, silent: true)
+                }
+                await self.refreshState(forceFull: false)
+                if !self.isConversationWorking(active) && !self.isStreaming && !self.isSending {
+                    break
+                }
+            }
+            self?.livePollTask = nil
+        }
     }
 
     func loadMessages(for conv: ActiveConversation, silent: Bool = false) async {
@@ -493,7 +578,9 @@ final class AppStore: ObservableObject {
             if res["ok"]?.boolValue != true {
                 bannerError = res["error"]?["message"]?.stringValue ?? "发送失败"
             }
+            await refreshState(forceFull: false)
             await loadMessages(for: conv, silent: true)
+            reconcileLivePolling()
         } catch {
             bannerError = error.localizedDescription
         }
@@ -573,14 +660,40 @@ final class AppStore: ObservableObject {
 
     // MARK: - Parsing
 
+    private func extractWorkingIds(from value: JSONValue) -> Set<String> {
+        var ids = Set<String>()
+        // Legacy / fallback running array
+        for item in value["work"]?["running"]?.arrayValue ?? value["running"]?.arrayValue ?? [] {
+            if let s = item.stringValue { ids.insert(s) }
+            if let s = item["sessionId"]?.stringValue { ids.insert(s) }
+            if let s = item["botId"]?.stringValue { ids.insert(s) }
+        }
+        // Real ds-bot live() structure: work.bots, work.agents, work.rooms, work.activeRooms, work.turns
+        if let work = value["work"] {
+            for dictKey in ["bots", "agents", "rooms", "turns"] {
+                if let obj = work[dictKey]?.objectValue {
+                    for (k, v) in obj {
+                        if v == .null || v == .bool(false) { continue }
+                        if let arr = v.arrayValue, arr.isEmpty { continue }
+                        if let sub = v.objectValue, sub.isEmpty { continue }
+                        ids.insert(k)
+                        if let sid = v["sessionId"]?.stringValue { ids.insert(sid) }
+                        if let bid = v["botId"]?.stringValue { ids.insert(bid) }
+                    }
+                }
+            }
+            for r in work["activeRooms"]?.arrayValue ?? [] {
+                if let s = r.stringValue { ids.insert(s) }
+            }
+        }
+        return ids
+    }
+
     private func parseState(_ value: JSONValue) {
         if let rev = value["revision"]?.intValue { lastRevision = rev }
         if let lk = value["liveKey"]?.stringValue { lastLiveKey = lk }
 
-        let workingSessions = Set(
-            (value["work"]?["running"]?.arrayValue ?? value["running"]?.arrayValue ?? [])
-                .compactMap { $0.stringValue ?? $0["sessionId"]?.stringValue ?? $0["botId"]?.stringValue }
-        )
+        let workingSessions = extractWorkingIds(from: value)
 
         // Always update live approvals & working badges even on incremental `unchanged: true`
         if value["work"] != nil || value["approvals"] != nil {
@@ -612,6 +725,7 @@ final class AppStore: ObservableObject {
             for i in agents.indices {
                 agents[i].isWorking = workingSessions.contains(agents[i].id) || workingSessions.contains(agents[i].sessionId)
             }
+            reconcileLivePolling()
             return
         }
 
@@ -692,6 +806,7 @@ final class AppStore: ObservableObject {
             ))
         }
         NotificationManager.shared.updateBadgeCount(totalUnreadCount + approvals.count)
+        reconcileLivePolling()
     }
 
     private func parseMessages(_ value: JSONValue) -> [ChatMessageItem] {
@@ -711,7 +826,11 @@ final class AppStore: ObservableObject {
     }
 
     private func parseSingleMessage(_ item: JSONValue, fallbackIndex idx: Int) -> ChatMessageItem? {
-        let id = item["id"]?.stringValue ?? "msg-\(idx)"
+        let seqId: String? = item["seq"]?.intValue.map { seq in
+            let blk = item["block"]?.intValue ?? 0
+            return "seq-\(seq)-\(blk)"
+        }
+        let id = item["id"]?.stringValue ?? seqId ?? "msg-\(idx)"
         let kind = item["kind"]?.stringValue ?? item["role"]?.stringValue ?? "bot"
         let text = extractText(from: item)
         if text.isEmpty && kind != "event" { return nil }

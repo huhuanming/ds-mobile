@@ -64,6 +64,7 @@ data class UiState(
     val isLoadingEarlier: Boolean = false,
     val hasMoreMessages: Boolean = false,
     val isSending: Boolean = false,
+    val isSyncing: Boolean = false,
     val bannerError: String? = null,
     val botDetails: Map<String, BotRuntimeDetail> = emptyMap(),
     val lastReadAt: Map<String, Double> = emptyMap(),
@@ -94,6 +95,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var client: RelayClient? = null
     private var refreshJob: Job? = null
     private var reconnectJob: Job? = null
+    private var livePollJob: Job? = null
     private var reconnectAttempts = 0
     private var lastRevision: Int? = null
     private var lastLiveKey: String? = null
@@ -182,8 +184,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onForeground() {
         val s = _state.value
         if (s.pairedHost == null) return
-        if (!s.isConnected) reconnect()
-        else viewModelScope.launch { refreshState(forceFull = false) }
+        if (!s.isConnected) {
+            reconnect()
+        } else {
+            _state.update { it.copy(isSyncing = true) }
+            viewModelScope.launch {
+                val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                    runCatching {
+                        refreshState(forceFull = false)
+                        _state.value.activeConversation?.let { loadMessages(it, silent = true) }
+                        true
+                    }.getOrDefault(false)
+                } ?: false
+                _state.update { it.copy(isSyncing = false) }
+                if (!ok) reconnect()
+            }
+        }
     }
 
     fun toggleFlatLayout() {
@@ -358,7 +374,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val isCurrentRoom = conv != null && conv.kind == ConversationKind.ROOM && (roomId == null || roomId == conv.id)
                 scheduleRefresh(includeActiveChat = isCurrentRoom)
             }
-            "revision", "live", "state" -> scheduleRefresh(includeActiveChat = false)
+            "revision", "live", "state" -> scheduleRefresh(includeActiveChat = _state.value.activeConversation != null)
             "notice" -> {
                 val sender = obj?.get("name")?.jsonPrimitive?.content ?: "DS Bot"
                 val text = obj?.get("text")?.jsonPrimitive?.content ?: "收到新消息"
@@ -424,10 +440,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch { loadMessages(conv, silent = cached.isNotEmpty()) }
+        reconcileLivePolling()
     }
 
     fun closeConversation() {
+        livePollJob?.cancel()
+        livePollJob = null
         _state.update { it.copy(activeConversation = null) }
+    }
+
+    private fun isConversationWorking(conv: ActiveConversation): Boolean {
+        val st = _state.value
+        return when (conv.kind) {
+            ConversationKind.BOT -> st.bots.firstOrNull { it.id == conv.id }?.isWorking == true
+            ConversationKind.ROOM -> st.rooms.firstOrNull { it.id == conv.id }?.isWorking == true
+            ConversationKind.AGENT -> st.agents.firstOrNull { it.id == conv.id }?.isWorking == true
+        }
+    }
+
+    private fun reconcileLivePolling() {
+        val conv = _state.value.activeConversation
+        if (conv == null || !_state.value.isConnected || (!isConversationWorking(conv) && !_state.value.isSending)) {
+            livePollJob?.cancel()
+            livePollJob = null
+            return
+        }
+        if (livePollJob?.isActive == true) return
+        livePollJob = viewModelScope.launch {
+            while (true) {
+                delay(1500L)
+                val active = _state.value.activeConversation ?: break
+                if (!_state.value.isConnected) break
+                if (!_state.value.isStreaming) loadMessages(active, silent = true)
+                refreshState(forceFull = false)
+                if (!isConversationWorking(active) && !_state.value.isStreaming && !_state.value.isSending) break
+            }
+            livePollJob = null
+        }
     }
 
     private fun markRead(id: String, lastAt: Double?) {
@@ -548,7 +597,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val err = res["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "发送失败"
                     _state.update { it.copy(bannerError = err) }
                 }
+                refreshState(forceFull = false)
                 loadMessages(conv, silent = true)
+                reconcileLivePolling()
             } catch (e: Exception) {
                 _state.update { it.copy(bannerError = e.message) }
             } finally {
@@ -670,16 +721,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun extractWorkingIds(value: JsonObject): Set<String> {
+        val ids = mutableSetOf<String>()
+        val legacyArr = value["work"]?.jsonObject?.get("running")?.jsonArray ?: value["running"]?.jsonArray ?: emptyList()
+        for (elem in legacyArr) {
+            (elem as? JsonPrimitive)?.content?.let { ids.add(it) }
+            (elem as? JsonObject)?.get("sessionId")?.jsonPrimitive?.content?.let { ids.add(it) }
+            (elem as? JsonObject)?.get("botId")?.jsonPrimitive?.content?.let { ids.add(it) }
+        }
+        val work = value["work"] as? JsonObject
+        if (work != null) {
+            for (dictKey in listOf("bots", "agents", "rooms", "turns")) {
+                val mapObj = work[dictKey] as? JsonObject ?: continue
+                for ((k, v) in mapObj) {
+                    if (v is JsonNull) continue
+                    if (v is JsonPrimitive && v.booleanOrNull == false) continue
+                    if (v is kotlinx.serialization.json.JsonArray && v.isEmpty()) continue
+                    if (v is JsonObject && v.isEmpty()) continue
+                    ids.add(k)
+                    (v as? JsonObject)?.get("sessionId")?.jsonPrimitive?.content?.let { ids.add(it) }
+                    (v as? JsonObject)?.get("botId")?.jsonPrimitive?.content?.let { ids.add(it) }
+                }
+            }
+            work["activeRooms"]?.jsonArray?.forEach { (it as? JsonPrimitive)?.content?.let { ids.add(it) } }
+        }
+        return ids
+    }
+
     private fun parseState(value: JsonObject) {
         value["revision"]?.jsonPrimitive?.intOrNull?.let { lastRevision = it }
         value["liveKey"]?.jsonPrimitive?.content?.let { lastLiveKey = it }
 
-        val running = (value["work"]?.jsonObject?.get("running")?.jsonArray ?: value["running"]?.jsonArray ?: emptyList())
-            .mapNotNull { elem ->
-                (elem as? JsonPrimitive)?.content
-                    ?: (elem as? JsonObject)?.get("sessionId")?.jsonPrimitive?.content
-                    ?: (elem as? JsonObject)?.get("botId")?.jsonPrimitive?.content
-            }.toSet()
+        val running = extractWorkingIds(value)
 
         if (value.containsKey("work") || value.containsKey("approvals")) {
             val arr = value["work"]?.jsonObject?.get("approvals")?.jsonArray ?: value["approvals"]?.jsonArray ?: emptyList()
@@ -792,7 +865,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun parseSingleMessage(obj: JsonObject, idx: Int): ChatMessageItem? {
-        val id = obj["id"]?.jsonPrimitive?.content ?: "msg-$idx"
+        val seqId = obj["seq"]?.jsonPrimitive?.intOrNull?.let { seq ->
+            val blk = obj["block"]?.jsonPrimitive?.intOrNull ?: 0
+            "seq-$seq-$blk"
+        }
+        val id = obj["id"]?.jsonPrimitive?.content ?: seqId ?: "msg-$idx"
         val kind = obj["kind"]?.jsonPrimitive?.content ?: obj["role"]?.jsonPrimitive?.content ?: "bot"
         val text = extractText(obj)
         if (text.isEmpty() && kind != "event") return null

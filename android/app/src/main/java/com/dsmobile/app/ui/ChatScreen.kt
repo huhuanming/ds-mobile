@@ -106,7 +106,14 @@ fun ChatScreen(
         state.approvals.filter { it.botId == conversation.id || it.sessionId == conversation.sessionId }
     }
 
-    LaunchedEffect(state.messages.size, state.streamingText.length) {
+    LaunchedEffect(conversation.id, state.isLoadingMessages) {
+        val total = state.messages.size + (if (state.isStreaming && state.streamingText.isNotEmpty()) 1 else 0)
+        if (!state.isLoadingMessages && total > 0) {
+            listState.scrollToItem(total - 1)
+        }
+    }
+
+    LaunchedEffect(state.messages.lastOrNull()?.id, state.streamingText.length) {
         val total = state.messages.size + (if (state.isStreaming && state.streamingText.isNotEmpty()) 1 else 0)
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
@@ -145,8 +152,30 @@ fun ChatScreen(
             },
         )
 
+        // Reconnecting / syncing banner
+        val reconnectBanner = when {
+            state.isSyncing -> "正在同步最新消息..."
+            state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting -> "正在重连 Relay..."
+            state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking -> "Noise_IK 加密握手中..."
+            state.connectionState is com.dsmobile.app.network.ConnectionState.Failed -> "连接已断开，正在自动重连..."
+            else -> null
+        }
+        if (reconnectBanner != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(reconnectBanner, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
         // Header Island (working capsule)
-        if (isWorking) {
+        if (isWorking || state.isStreaming) {
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -261,7 +290,7 @@ fun ChatScreen(
                                 kind = "bot",
                                 senderName = conversation.title,
                                 senderColor = conversation.colorName,
-                                text = state.streamingText,
+                                text = state.streamingText + " ▍",
                             ),
                             defaultColor = conversation.colorName,
                             flatLayout = state.flatLayout,

@@ -28,10 +28,34 @@ struct ChatView: View {
         }
     }
 
+    private var isReconnectingBanner: String? {
+        if store.isSyncing { return "正在同步最新消息..." }
+        switch store.connectionState {
+        case .connecting: return "正在重连 Relay..."
+        case .handshaking: return "Noise_IK 加密握手中..."
+        case .failed: return "连接已断开，正在自动重连..."
+        default: return nil
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            // Reconnecting / syncing banner
+            if let banner = isReconnectingBanner {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text(banner)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground))
+            }
+
             // DS Bot Header Island (working status + quick stop)
-            if isWorking {
+            if isWorking || store.isStreaming {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text("\(conversation.title) 正在思考与执行...")
@@ -153,7 +177,7 @@ struct ChatView: View {
                                         kind: "bot",
                                         senderName: conversation.title,
                                         senderColor: conversation.colorHex,
-                                        text: store.streamingText,
+                                        text: store.streamingText + " ▍",
                                         thinking: nil,
                                         thinkingMs: nil,
                                         steps: [],
@@ -167,20 +191,35 @@ struct ChatView: View {
                                 .id("streaming-live")
                             }
                         }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("chat-bottom")
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
-                .onChange(of: store.messages.count) { _, _ in
-                    if let last = store.messages.last {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(last.id, anchor: .bottom)
+                .defaultScrollAnchor(.bottom)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("chat-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.messages.last?.id) { _, _ in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("chat-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.isLoadingMessages) { _, loading in
+                    if !loading {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("chat-bottom", anchor: .bottom)
                         }
                     }
                 }
                 .onChange(of: store.streamingText) { _, newText in
                     if !newText.isEmpty {
-                        proxy.scrollTo("streaming-live", anchor: .bottom)
+                        proxy.scrollTo("chat-bottom", anchor: .bottom)
                     }
                 }
             }
@@ -256,6 +295,9 @@ struct ChatView: View {
         }
         .onAppear {
             store.openConversation(conversation)
+        }
+        .onDisappear {
+            store.closeConversation()
         }
     }
 }

@@ -258,6 +258,14 @@ struct SidebarListView: View {
         }
     }
 
+    private var isConnectingOrSyncing: Bool {
+        if store.isSyncing { return true }
+        switch store.connectionState {
+        case .connecting, .handshaking: return true
+        default: return false
+        }
+    }
+
     private var statusPill: some View {
         Button {
             if !store.isConnected {
@@ -267,12 +275,20 @@ struct SidebarListView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Circle()
-                    .fill(store.isConnected ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(store.isConnected ? .primary : .secondary)
+                if isConnectingOrSyncing {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(store.connectionState == .handshaking ? "握手中" : "重连中")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Circle()
+                        .fill(store.isConnected ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(store.isConnected ? .primary : .secondary)
+                }
             }
             .fixedSize()
             .padding(.horizontal, 8)

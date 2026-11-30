@@ -93,17 +93,26 @@ fun SidebarScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (state.isConnected) DSColors.Green else Color(0xFFFF9800)),
-                        )
-                        Icon(
-                            Icons.Filled.Lock,
-                            contentDescription = "E2EE",
-                            modifier = Modifier.size(12.dp),
-                        )
+                        val busyConn = state.isSyncing || state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
+                        if (busyConn) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                            Text(
+                                if (state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking) "握手中" else "重连中",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.isConnected) DSColors.Green else Color(0xFFFF9800)),
+                            )
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = "E2EE",
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             },
