@@ -10,3 +10,10 @@ ios/local.yml
 DerivedData/
 *.xcworkspace/xcuserdata/
 *.xcuserstate
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/

@@ -1,6 +1,6 @@
 # DS Mobile
 
-Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS client** for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) and [DS Bot](https://github.com/Fei-Craft/DS-Bot).
+Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS** & **Jetpack Compose Android** clients for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) and [DS Bot](https://github.com/Fei-Craft/DS-Bot).
 
 ## Why DS Mobile?
 
@@ -86,6 +86,17 @@ In Xcode:
 1. Select your Apple Developer Team & a unique Bundle Identifier under **Signing & Capabilities**.
 2. Build & run onto your iPhone (`⌘R`).
 3. Open **DS Mobile**, enter your public Relay URL (`wss://ds.yourdomain.com/v1/link`) in the optional override field, and scan the **Phone App** QR code from DeepSeek Harness.
+
+### 5. Build & Install the Android App
+
+Requires **JDK 17+** and **Android SDK (API 35)**:
+
+```bash
+cd android
+./gradlew testDebugUnitTest assembleDebug
+```
+
+Install the built APK (`android/app/build/outputs/apk/debug/app-debug.apk`) onto your Android phone via `adb install` or open `android/` in Android Studio.
 
 ---
 
