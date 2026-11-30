@@ -144,6 +144,28 @@ struct ChatView: View {
                                 )
                                 .id(msg.id)
                             }
+
+                            // Live streaming reply bubble (token-by-token)
+                            if store.isStreaming && !store.streamingText.isEmpty {
+                                MessageRowView(
+                                    message: ChatMessageItem(
+                                        id: "streaming-live",
+                                        kind: "bot",
+                                        senderName: conversation.title,
+                                        senderColor: conversation.colorHex,
+                                        text: store.streamingText,
+                                        thinking: nil,
+                                        thinkingMs: nil,
+                                        steps: [],
+                                        timestamp: Date(),
+                                        isEvent: false
+                                    ),
+                                    defaultColor: conversation.colorHex,
+                                    defaultBotName: conversation.title,
+                                    flatLayout: flatLayout
+                                )
+                                .id("streaming-live")
+                            }
                         }
                     }
                     .padding(.horizontal, 14)
@@ -154,6 +176,11 @@ struct ChatView: View {
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
+                    }
+                }
+                .onChange(of: store.streamingText) { _, newText in
+                    if !newText.isEmpty {
+                        proxy.scrollTo("streaming-live", anchor: .bottom)
                     }
                 }
             }

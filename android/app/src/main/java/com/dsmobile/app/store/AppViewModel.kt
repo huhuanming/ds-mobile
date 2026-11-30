@@ -58,6 +58,8 @@ data class UiState(
     val avatars: Map<String, Bitmap> = emptyMap(),
     val activeConversation: ActiveConversation? = null,
     val messages: List<ChatMessageItem> = emptyList(),
+    val streamingText: String = "",
+    val isStreaming: Boolean = false,
     val isLoadingMessages: Boolean = false,
     val isLoadingEarlier: Boolean = false,
     val hasMoreMessages: Boolean = false,
@@ -298,19 +300,74 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleFeedEvent(name: String, data: JsonElement) {
+        val obj = data as? JsonObject
         when (name) {
+            "stream" -> {
+                val conv = _state.value.activeConversation ?: return
+                val botId = obj?.get("botId")?.jsonPrimitive?.content
+                val sessionId = obj?.get("sessionId")?.jsonPrimitive?.content
+                if (botId != conv.id && sessionId != conv.sessionId) return
+                val phase = obj?.get("phase")?.jsonPrimitive?.content
+                if (phase == "start") {
+                    _state.update { it.copy(streamingText = "", isStreaming = true) }
+                } else if (phase == "end") {
+                    _state.update { it.copy(streamingText = "", isStreaming = false) }
+                    scheduleRefresh(includeActiveChat = true)
+                } else {
+                    val delta = obj?.get("text")?.jsonPrimitive?.content.orEmpty()
+                    if (delta.isNotEmpty()) {
+                        _state.update { it.copy(isStreaming = true, streamingText = it.streamingText + delta) }
+                    }
+                }
+            }
+            "message" -> {
+                val conv = _state.value.activeConversation
+                val botId = obj?.get("botId")?.jsonPrimitive?.content
+                val sessionId = obj?.get("sessionId")?.jsonPrimitive?.content
+                if (conv != null && (botId == conv.id || sessionId == conv.sessionId)) {
+                    val itemObj = obj?.get("item") as? JsonObject
+                    val parsed = itemObj?.let { parseSingleMessage(it, _state.value.messages.size) }
+                    if (parsed != null) {
+                        _state.update { st ->
+                            val list = st.messages.toMutableList()
+                            val idx = list.indexOfFirst { it.id == parsed.id }
+                            if (idx >= 0) {
+                                list[idx] = parsed
+                            } else if (parsed.kind == "user") {
+                                val localIdx = list.indexOfLast { it.id.startsWith("local-") && it.text == parsed.text }
+                                if (localIdx >= 0) list[localIdx] = parsed else list.add(parsed)
+                            } else {
+                                list.add(parsed)
+                            }
+                            st.copy(messages = list, isStreaming = false, streamingText = "")
+                        }
+                        _state.value.pairedHost?.hostDeviceId?.let { hostId ->
+                            cache.saveMessages(_state.value.messages, hostId, conv.id)
+                        }
+                    } else {
+                        _state.update { it.copy(isStreaming = false, streamingText = "") }
+                        scheduleRefresh(includeActiveChat = true)
+                    }
+                    return
+                }
+                scheduleRefresh(includeActiveChat = false)
+            }
+            "room" -> {
+                val conv = _state.value.activeConversation
+                val roomId = obj?.get("roomId")?.jsonPrimitive?.content
+                val isCurrentRoom = conv != null && conv.kind == ConversationKind.ROOM && (roomId == null || roomId == conv.id)
+                scheduleRefresh(includeActiveChat = isCurrentRoom)
+            }
+            "revision", "live", "state" -> scheduleRefresh(includeActiveChat = false)
             "notice" -> {
-                val obj = data as? JsonObject
                 val sender = obj?.get("name")?.jsonPrimitive?.content ?: "DS Bot"
                 val text = obj?.get("text")?.jsonPrimitive?.content ?: "收到新消息"
                 val targetId = obj?.get("botId")?.jsonPrimitive?.content ?: obj?.get("roomId")?.jsonPrimitive?.content
                 if (targetId == null || targetId != _state.value.activeConversation?.id) {
                     NotificationHelper.notify(getApplication(), sender.hashCode(), sender, text)
                 }
-                scheduleRefresh(includeActiveChat = false)
+                scheduleRefresh(includeActiveChat = targetId != null && targetId == _state.value.activeConversation?.id)
             }
-            "live", "state" -> scheduleRefresh(includeActiveChat = false)
-            "chat", "room", "agent", "turn", "delta" -> scheduleRefresh(includeActiveChat = true)
         }
     }
 
@@ -360,6 +417,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 activeConversation = conv,
                 messages = cached,
+                streamingText = "",
+                isStreaming = false,
                 hasMoreMessages = false,
                 isLoadingMessages = cached.isEmpty(),
             )
@@ -727,40 +786,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun parseMessages(value: JsonObject): List<ChatMessageItem> {
         val rawList = value["items"]?.jsonArray ?: value["messages"]?.jsonArray ?: value["turns"]?.jsonArray ?: value["rows"]?.jsonArray ?: emptyList()
-        val out = ArrayList<ChatMessageItem>(rawList.size)
-        rawList.forEachIndexed { idx, elem ->
-            val obj = elem as? JsonObject ?: return@forEachIndexed
-            val id = obj["id"]?.jsonPrimitive?.content ?: "msg-$idx"
-            val kind = obj["kind"]?.jsonPrimitive?.content ?: obj["role"]?.jsonPrimitive?.content ?: "bot"
-            val text = extractText(obj)
-            if (text.isEmpty() && kind != "event") return@forEachIndexed
-            val steps = obj["steps"]?.jsonArray?.mapIndexedNotNull { sIdx, sElem ->
-                val sObj = sElem as? JsonObject ?: return@mapIndexedNotNull null
-                ToolStepItem(
-                    id = "$id-s$sIdx",
-                    name = sObj["name"]?.jsonPrimitive?.content ?: sObj["tool"]?.jsonPrimitive?.content ?: sObj["kind"]?.jsonPrimitive?.content ?: "tool",
-                    summary = sObj["summary"]?.jsonPrimitive?.content ?: sObj["input"]?.jsonPrimitive?.content ?: sObj["text"]?.jsonPrimitive?.content ?: "",
-                    status = sObj["status"]?.jsonPrimitive?.content ?: "ok",
-                )
-            } ?: emptyList()
-
-            val ts = obj["time"]?.jsonPrimitive?.doubleOrNull ?: obj["timestamp"]?.jsonPrimitive?.doubleOrNull
-            out.add(
-                ChatMessageItem(
-                    id = id,
-                    kind = kind,
-                    senderName = obj["name"]?.jsonPrimitive?.content ?: obj["senderName"]?.jsonPrimitive?.content,
-                    senderColor = obj["color"]?.jsonPrimitive?.content,
-                    text = text.ifEmpty { obj["event"]?.jsonPrimitive?.content ?: "" },
-                    thinking = obj["thinking"]?.jsonPrimitive?.content ?: obj["reasoning"]?.jsonPrimitive?.content,
-                    thinkingMs = obj["thinkingMs"]?.jsonPrimitive?.intOrNull ?: obj["duration"]?.jsonPrimitive?.intOrNull,
-                    steps = steps,
-                    timestampMs = ts?.let { if (it > 1e12) it.toLong() else (it * 1000).toLong() },
-                    isEvent = kind == "event",
-                ),
-            )
+        return rawList.mapIndexedNotNull { idx, elem ->
+            (elem as? JsonObject)?.let { parseSingleMessage(it, idx) }
         }
-        return out
+    }
+
+    private fun parseSingleMessage(obj: JsonObject, idx: Int): ChatMessageItem? {
+        val id = obj["id"]?.jsonPrimitive?.content ?: "msg-$idx"
+        val kind = obj["kind"]?.jsonPrimitive?.content ?: obj["role"]?.jsonPrimitive?.content ?: "bot"
+        val text = extractText(obj)
+        if (text.isEmpty() && kind != "event") return null
+        val steps = obj["steps"]?.jsonArray?.mapIndexedNotNull { sIdx, sElem ->
+            val sObj = sElem as? JsonObject ?: return@mapIndexedNotNull null
+            ToolStepItem(
+                id = "$id-s$sIdx",
+                name = sObj["name"]?.jsonPrimitive?.content ?: sObj["tool"]?.jsonPrimitive?.content ?: sObj["kind"]?.jsonPrimitive?.content ?: "tool",
+                summary = sObj["summary"]?.jsonPrimitive?.content ?: sObj["input"]?.jsonPrimitive?.content ?: sObj["text"]?.jsonPrimitive?.content ?: "",
+                status = sObj["status"]?.jsonPrimitive?.content ?: "ok",
+            )
+        } ?: emptyList()
+
+        val ts = obj["time"]?.jsonPrimitive?.doubleOrNull ?: obj["timestamp"]?.jsonPrimitive?.doubleOrNull
+        return ChatMessageItem(
+            id = id,
+            kind = kind,
+            senderName = obj["name"]?.jsonPrimitive?.content ?: obj["senderName"]?.jsonPrimitive?.content,
+            senderColor = obj["color"]?.jsonPrimitive?.content,
+            text = text.ifEmpty { obj["event"]?.jsonPrimitive?.content ?: "" },
+            thinking = obj["thinking"]?.jsonPrimitive?.content ?: obj["reasoning"]?.jsonPrimitive?.content,
+            thinkingMs = obj["thinkingMs"]?.jsonPrimitive?.intOrNull ?: obj["duration"]?.jsonPrimitive?.intOrNull,
+            steps = steps,
+            timestampMs = ts?.let { if (it > 1e12) it.toLong() else (it * 1000).toLong() },
+            isEvent = kind == "event",
+        )
     }
 
     private fun extractText(obj: JsonObject): String {

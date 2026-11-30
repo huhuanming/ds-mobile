@@ -106,9 +106,10 @@ fun ChatScreen(
         state.approvals.filter { it.botId == conversation.id || it.sessionId == conversation.sessionId }
     }
 
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+    LaunchedEffect(state.messages.size, state.streamingText.length) {
+        val total = state.messages.size + (if (state.isStreaming && state.streamingText.isNotEmpty()) 1 else 0)
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
         }
     }
 
@@ -250,6 +251,24 @@ fun ChatScreen(
                         activeBot = activeBot,
                         state = state,
                     )
+                }
+
+                if (state.isStreaming && state.streamingText.isNotEmpty()) {
+                    item(key = "streaming-live") {
+                        MessageRow(
+                            message = ChatMessageItem(
+                                id = "streaming-live",
+                                kind = "bot",
+                                senderName = conversation.title,
+                                senderColor = conversation.colorName,
+                                text = state.streamingText,
+                            ),
+                            defaultColor = conversation.colorName,
+                            flatLayout = state.flatLayout,
+                            activeBot = activeBot,
+                            state = state,
+                        )
+                    }
                 }
             }
         }

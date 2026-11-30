@@ -16,6 +16,8 @@ final class AppStore: ObservableObject {
 
     @Published var activeConversation: ActiveConversation?
     @Published var messages: [ChatMessageItem] = []
+    @Published var streamingText: String = ""
+    @Published var isStreaming: Bool = false
     @Published var isLoadingMessages = false
     @Published var isLoadingEarlier = false
     @Published var hasMoreMessages = false
@@ -246,6 +248,66 @@ final class AppStore: ObservableObject {
 
     private func handleFeedEvent(name: String, data: JSONValue) {
         switch name {
+        case "stream":
+            guard let conv = activeConversation else { return }
+            let botId = data["botId"]?.stringValue
+            let sessionId = data["sessionId"]?.stringValue
+            guard botId == conv.id || sessionId == conv.sessionId else { return }
+            if let phase = data["phase"]?.stringValue {
+                if phase == "start" {
+                    streamingText = ""
+                    isStreaming = true
+                } else if phase == "end" {
+                    isStreaming = false
+                    streamingText = ""
+                    scheduleRefresh(includeActiveChat: true)
+                }
+            } else if let delta = data["text"]?.stringValue, !delta.isEmpty {
+                isStreaming = true
+                streamingText += delta
+            }
+
+        case "message":
+            if let conv = activeConversation {
+                let botId = data["botId"]?.stringValue
+                let sessionId = data["sessionId"]?.stringValue
+                if botId == conv.id || sessionId == conv.sessionId {
+                    isStreaming = false
+                    streamingText = ""
+                    if let item = data["item"], let parsed = parseSingleMessage(item, fallbackIndex: messages.count) {
+                        if let existingIdx = messages.firstIndex(where: { $0.id == parsed.id }) {
+                            messages[existingIdx] = parsed
+                        } else {
+                            // Replace optimistic local echo if same user text
+                            if parsed.kind == "user",
+                               let localIdx = messages.lastIndex(where: { $0.id.hasPrefix("local-") && $0.text == parsed.text }) {
+                                messages[localIdx] = parsed
+                            } else {
+                                messages.append(parsed)
+                            }
+                        }
+                        if let hostId = pairedHost?.hostDeviceId {
+                            LocalCacheStore.shared.saveMessages(messages, hostDeviceId: hostId, conversationId: conv.id)
+                        }
+                    } else {
+                        scheduleRefresh(includeActiveChat: true)
+                    }
+                    return
+                }
+            }
+            scheduleRefresh(includeActiveChat: false)
+
+        case "room":
+            let roomId = data["roomId"]?.stringValue
+            if let conv = activeConversation, conv.kind == .room, (roomId == nil || roomId == conv.id) {
+                scheduleRefresh(includeActiveChat: true)
+            } else {
+                scheduleRefresh(includeActiveChat: false)
+            }
+
+        case "revision", "live", "state":
+            scheduleRefresh(includeActiveChat: false)
+
         case "notice":
             let sender = data["name"]?.stringValue ?? "DS Bot"
             let text = data["text"]?.stringValue ?? "收到新消息"
@@ -258,11 +320,8 @@ final class AppStore: ObservableObject {
                     badge: totalUnreadCount + approvals.count + 1
                 )
             }
-            scheduleRefresh(includeActiveChat: false)
-        case "live", "state":
-            scheduleRefresh(includeActiveChat: false)
-        case "chat", "room", "agent", "turn", "delta":
-            scheduleRefresh(includeActiveChat: true)
+            scheduleRefresh(includeActiveChat: botId != nil && botId == activeConversation?.id)
+
         default:
             break
         }
@@ -302,6 +361,8 @@ final class AppStore: ObservableObject {
         activeConversation = conv
         activeCursor = nil
         hasMoreMessages = false
+        streamingText = ""
+        isStreaming = false
         let ts = bots.first(where: { $0.id == conv.id })?.lastAt ?? rooms.first(where: { $0.id == conv.id })?.lastAt
         markRead(id: conv.id, lastAt: ts)
 
@@ -642,38 +703,44 @@ final class AppStore: ObservableObject {
 
         var out: [ChatMessageItem] = []
         for (idx, item) in rawList.enumerated() {
-            let id = item["id"]?.stringValue ?? "msg-\(idx)"
-            let kind = item["kind"]?.stringValue ?? item["role"]?.stringValue ?? "bot"
-            let text = extractText(from: item)
-            if text.isEmpty && kind != "event" { continue }
-
-            let tsMs = item["time"]?.doubleValue ?? item["timestamp"]?.doubleValue
-            let date = tsMs.map { Date(timeIntervalSince1970: $0 > 1e12 ? $0 / 1000.0 : $0) }
-            let sender = item["name"]?.stringValue ?? item["senderName"]?.stringValue
-            let color = item["color"]?.stringValue
-            let thinking = item["thinking"]?.stringValue ?? item["reasoning"]?.stringValue
-            let thinkingMs = item["thinkingMs"]?.intValue ?? item["duration"]?.intValue
-            let steps: [ToolStepItem] = (item["steps"]?.arrayValue ?? []).enumerated().compactMap { sIdx, s in
-                let sName = s["name"]?.stringValue ?? s["tool"]?.stringValue ?? s["kind"]?.stringValue ?? "tool"
-                let sSummary = s["summary"]?.stringValue ?? s["input"]?.stringValue ?? s["text"]?.stringValue ?? ""
-                let sStatus = s["status"]?.stringValue ?? "ok"
-                return ToolStepItem(id: "\(id)-s\(sIdx)", name: sName, summary: sSummary, status: sStatus)
+            if let parsed = parseSingleMessage(item, fallbackIndex: idx) {
+                out.append(parsed)
             }
-
-            out.append(ChatMessageItem(
-                id: id,
-                kind: kind,
-                senderName: sender,
-                senderColor: color,
-                text: text.isEmpty ? (item["event"]?.stringValue ?? "") : text,
-                thinking: thinking,
-                thinkingMs: thinkingMs,
-                steps: steps,
-                timestamp: date,
-                isEvent: kind == "event"
-            ))
         }
         return out
+    }
+
+    private func parseSingleMessage(_ item: JSONValue, fallbackIndex idx: Int) -> ChatMessageItem? {
+        let id = item["id"]?.stringValue ?? "msg-\(idx)"
+        let kind = item["kind"]?.stringValue ?? item["role"]?.stringValue ?? "bot"
+        let text = extractText(from: item)
+        if text.isEmpty && kind != "event" { return nil }
+
+        let tsMs = item["time"]?.doubleValue ?? item["timestamp"]?.doubleValue
+        let date = tsMs.map { Date(timeIntervalSince1970: $0 > 1e12 ? $0 / 1000.0 : $0) }
+        let sender = item["name"]?.stringValue ?? item["senderName"]?.stringValue
+        let color = item["color"]?.stringValue
+        let thinking = item["thinking"]?.stringValue ?? item["reasoning"]?.stringValue
+        let thinkingMs = item["thinkingMs"]?.intValue ?? item["duration"]?.intValue
+        let steps: [ToolStepItem] = (item["steps"]?.arrayValue ?? []).enumerated().compactMap { sIdx, s in
+            let sName = s["name"]?.stringValue ?? s["tool"]?.stringValue ?? s["kind"]?.stringValue ?? "tool"
+            let sSummary = s["summary"]?.stringValue ?? s["input"]?.stringValue ?? s["text"]?.stringValue ?? ""
+            let sStatus = s["status"]?.stringValue ?? "ok"
+            return ToolStepItem(id: "\(id)-s\(sIdx)", name: sName, summary: sSummary, status: sStatus)
+        }
+
+        return ChatMessageItem(
+            id: id,
+            kind: kind,
+            senderName: sender,
+            senderColor: color,
+            text: text.isEmpty ? (item["event"]?.stringValue ?? "") : text,
+            thinking: thinking,
+            thinkingMs: thinkingMs,
+            steps: steps,
+            timestamp: date,
+            isEvent: kind == "event"
+        )
     }
 
     private func extractText(from item: JSONValue) -> String {
