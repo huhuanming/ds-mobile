@@ -10,16 +10,11 @@ A mobile companion for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/d
 
 ## Why DS Mobile?
 
-### Shared on iOS & Android
-
-- **Zero-trust, self-hosted architecture**: Run the lightweight WebSocket relay on your own Mac (`127.0.0.1:8787`) and expose it via your own Cloudflare Tunnel or reverse proxy. Traffic between the phone and DS Bot host is end-to-end encrypted with `Noise_IK_25519_ChaChaPoly_SHA256`; the relay forwards ciphertext blindly and restricts host registration to direct loopback by default.
-- **Full DS Bot companion**: Pair via QR code, follow live streaming replies in 1-on-1 and group chats, and handle approval requests on the go—complete with 23 animated DS Bot vector characters, unread indicators, and local notifications.
-- **Fast startup & resilient sync**: Instant cold start from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection.
-
-### Platform specifics
-
-- **iOS 17+**: 100% native SwiftUI and Apple `CryptoKit` with zero third-party Swift dependencies, Keychain-stored device keys (`WhenUnlockedThisDeviceOnly`), `BGAppRefreshTask` background refresh, and LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
-- **Android 8.0+ (API 26+)**: Native Jetpack Compose & Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, `WorkManager` background sync, and CameraX + ZXing QR scanning without requiring Google Play Services.
+- **Zero-trust & self-hosted**: Run the lightweight WebSocket relay on your own Mac (`127.0.0.1:8787`) behind your own Cloudflare Tunnel or reverse proxy. Traffic is end-to-end encrypted with `Noise_IK_25519_ChaChaPoly_SHA256`, while the relay forwards ciphertext blindly and restricts host registration to direct loopback by default.
+- **Complete mobile companion**: Pair via QR code, follow live streaming replies in 1-on-1 and group chats, and handle approval requests on the go—with 23 animated DS Bot vector characters, unread indicators, and local notifications.
+- **Fast & resilient**: Instant startup from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection.
+- **Native iOS (17+)**: 100% SwiftUI + Apple `CryptoKit` with zero third-party Swift dependencies, Keychain device keys (`WhenUnlockedThisDeviceOnly`), `BGAppRefreshTask` background refresh, and LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
+- **Native Android (8.0+ / API 26+)**: Jetpack Compose + Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, `WorkManager` background sync, and CameraX + ZXing QR scanning without requiring Google Play Services.
 
 ---
 
