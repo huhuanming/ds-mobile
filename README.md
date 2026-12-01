@@ -1,8 +1,8 @@
 # DS Mobile
 
-Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS** & **Jetpack Compose Android** clients for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) and [DS Bot](https://github.com/Fei-Craft/DS-Bot).
+A mobile companion for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) and [DS Bot](https://github.com/Fei-Craft/DS-Bot), with native iOS and Android apps and a self-hosted relay.
 
-## Screenshots
+## iOS Screenshots
 
 | Home Screen Icon | DS Bot Team List | Real-time Chat |
 | :---: | :---: | :---: |
@@ -10,32 +10,31 @@ Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS** & **Jetpack Com
 
 ## Why DS Mobile?
 
-- **Zero third-party cloud**: Run the lightweight WebSocket Relay directly on your own Mac (`127.0.0.1:8787`) and expose it through your own Cloudflare Tunnel (or reverse proxy).
-- **Zero-trust against relay/tunnel compromise**:
-  - End-to-end encrypted with **`Noise_IK_25519_ChaChaPoly_SHA256`** using Apple native `CryptoKit` — keys stay in iOS Keychain (`WhenUnlockedThisDeviceOnly`).
-  - The Relay is a blind ciphertext forwarder and **strictly restricts `role="host"` registration to direct local loopback** (rejecting requests carrying `CF-Connecting-IP`, `CF-Ray`, or `X-Forwarded-For` headers).
-  - Even if your tunnel or relay is compromised, attackers cannot decrypt traffic, forge phone commands, or hijack your host.
-- **Native iOS experience**:
-  - 100% native SwiftUI (iOS 17+), zero third-party Swift dependencies.
-  - Animated official DS Bot vector character pack (23 characters with eye gaze, blinking, breathing, working bounce, and 2×2 group chat avatars).
-  - Local disk cache (0ms cold start) + `ds-bot` native incremental sync (`revision` + `liveKey`) + paginated chat loading.
-  - Auto-reconnect (LAN fast-path + Cloudflare Tunnel fallback, exponential backoff, foreground resume, 20s heartbeat), unread blue dots, local notifications, and iOS `BGAppRefreshTask` silent background polling.
-- **Native Android experience**:
-  - 100% native Jetpack Compose & Material 3 (Android 8.0+ / API 26+), with full feature parity alongside iOS.
-  - End-to-end `Noise_IK_25519_ChaChaPoly_SHA256` encryption (`BouncyCastle`) with keys stored in Android Keystore-backed `EncryptedSharedPreferences`.
-  - Built-in CameraX + ZXing QR pairing, the same 23 animated DS Bot vector characters (Canvas-rendered), local disk cache, and real-time `OkHttp` WebSocket streaming.
-  - Auto-reconnect, unread indicators, system notifications, and `WorkManager` background sync.
+### Shared on iOS & Android
+
+- **Zero-trust, self-hosted architecture**: Run the lightweight WebSocket relay on your own Mac (`127.0.0.1:8787`) and expose it via your own Cloudflare Tunnel or reverse proxy. Traffic between the phone and DS Bot host is end-to-end encrypted with `Noise_IK_25519_ChaChaPoly_SHA256`; the relay forwards ciphertext blindly and restricts host registration to direct loopback by default.
+- **Full DS Bot companion**: Pair via QR code, follow live streaming replies in 1-on-1 and group chats, and handle approval requests on the go—complete with 23 animated DS Bot vector characters, unread indicators, and local notifications.
+- **Fast startup & resilient sync**: Instant cold start from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection.
+
+### Platform specifics
+
+- **iOS 17+**: 100% native SwiftUI and Apple `CryptoKit` with zero third-party Swift dependencies, Keychain-stored device keys (`WhenUnlockedThisDeviceOnly`), `BGAppRefreshTask` background refresh, and LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
+- **Android 8.0+ (API 26+)**: Native Jetpack Compose & Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, `WorkManager` background sync, and CameraX + ZXing QR scanning without requiring Google Play Services.
 
 ---
 
 ## Architecture
 
 ```text
-┌───────────────────┐     wss://ds.yourdomain.com/v1/link     ┌───────────────────────────────┐
-│   iOS (DS Mobile) │ ──────────────────────────────────────▶ │ Cloudflare Tunnel / Proxy     │
-│  SwiftUI + Noise  │ ◀═════════════════════════════════════▶ │   └──▶ Local Relay (127.0.0.1)│
-│  Keychain (X25519)│     End-to-End Noise_IK Ciphertext      │         └──▶ ds-bot HostLink  │
-└───────────────────┘                                         └───────────────────────────────┘
+DS Mobile (iOS / Android) ── WebSocket ── Cloudflare Tunnel / Proxy
+                                                  │
+                                                  ▼
+                                      Local Relay (127.0.0.1:8787)
+                                                  │
+                                                  ▼
+                                            DS Bot HostLink
+
+Noise_IK encrypts application traffic end to end between DS Mobile and HostLink.
 ```
 
 ---
