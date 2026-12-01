@@ -66,10 +66,14 @@ fun SidebarScreen(
     var search by remember { mutableStateOf("") }
     val mainBot = remember(state.bots) { state.bots.firstOrNull { it.isMain } }
     val otherBots = remember(state.bots, mainBot, search) {
-        state.bots.filter { it.id != mainBot?.id && (search.isBlank() || it.name.contains(search, true)) }
+        state.bots
+            .filter { it.id != mainBot?.id && (search.isBlank() || it.name.contains(search, true)) }
+            .sortedByDescending { it.lastAt ?: 0.0 }
     }
     val rooms = remember(state.rooms, search) {
-        state.rooms.filter { search.isBlank() || it.name.contains(search, true) }
+        state.rooms
+            .filter { search.isBlank() || it.name.contains(search, true) }
+            .sortedByDescending { it.lastAt ?: 0.0 }
     }
     val agents = remember(state.agents, search) {
         state.agents.filter { search.isBlank() || it.name.contains(search, true) }
@@ -135,7 +139,8 @@ fun SidebarScreen(
                 )
             }
 
-            if (state.bannerError != null) {
+            val busyConnNow = state.isSyncing || state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
+            if (state.bannerError != null && !busyConnNow) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFFF9800).copy(alpha = 0.14f)),

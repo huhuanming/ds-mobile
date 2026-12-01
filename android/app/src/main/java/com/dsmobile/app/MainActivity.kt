@@ -168,7 +168,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
                     state = state,
                     onOpenConversation = { viewModel.openConversation(it) },
                     onReconnect = { viewModel.reconnect() },
-                    onRefresh = { viewModel.refreshStateAsync(forceFull = false) },
+                    onRefresh = { viewModel.refreshStateAsync(forceFull = true) },
                 )
                 1 -> ApprovalsScreen(
                     approvals = state.approvals,

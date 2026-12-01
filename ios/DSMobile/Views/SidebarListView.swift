@@ -9,12 +9,15 @@ struct SidebarListView: View {
     }
 
     private var otherBots: [BotItem] {
-        let list = store.bots.filter { $0.id != mainBot?.id }
+        let list = store.bots
+            .filter { $0.id != mainBot?.id }
+            .sorted { ($0.lastAt ?? 0) > ($1.lastAt ?? 0) }
         return searchText.isEmpty ? list : list.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
     private var filteredRooms: [RoomItem] {
-        searchText.isEmpty ? store.rooms : store.rooms.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+        let list = store.rooms.sorted { ($0.lastAt ?? 0) > ($1.lastAt ?? 0) }
+        return searchText.isEmpty ? list : list.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
     private var filteredAgents: [AgentItem] {
@@ -30,7 +33,7 @@ struct SidebarListView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let err = store.bannerError {
+                if let err = store.bannerError, !isConnectingOrSyncing {
                     Section {
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -117,6 +120,12 @@ struct SidebarListView: View {
                                                 Image(systemName: "lock.fill")
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if let ts = formatShortTime(bot.lastAt) {
+                                                Text(ts)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
                                             }
                                         }
                                         Text(bot.isWorking ? "在做了..." : (bot.preview ?? bot.role))
@@ -233,7 +242,7 @@ struct SidebarListView: View {
             .listStyle(.insetGrouped)
             .searchable(text: $searchText, prompt: "搜索 Bot、群聊或 Agent")
             .refreshable {
-                await store.refreshState()
+                await store.refreshState(forceFull: true)
             }
             .navigationTitle("DS Bot")
             .navigationBarTitleDisplayMode(.large)
@@ -246,6 +255,21 @@ struct SidebarListView: View {
                 ChatView(conversation: conv)
             }
         }
+    }
+
+    private func formatShortTime(_ ms: Double?) -> String? {
+        guard let ms, ms > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: ms > 1e12 ? ms / 1000.0 : ms)
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        if cal.isDateInToday(date) {
+            fmt.dateFormat = "HH:mm"
+        } else if cal.isDateInYesterday(date) {
+            return "昨天"
+        } else {
+            fmt.dateFormat = "MM/dd"
+        }
+        return fmt.string(from: date)
     }
 
     private var statusText: String {

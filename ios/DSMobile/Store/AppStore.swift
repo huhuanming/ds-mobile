@@ -125,6 +125,7 @@ final class AppStore: ObservableObject {
     func reconnect() {
         reconnectTask?.cancel()
         reconnectAttempts = 0
+        bannerError = nil
         guard let host = pairedHost else { return }
         startClient(with: host)
     }
@@ -136,7 +137,7 @@ final class AppStore: ObservableObject {
                 reconnect()
             } else {
                 // Probe connection liveness after returning from background:
-                // if iOS suspended the socket silently, reconnect within 3.5s instead of waiting 20s.
+                // always fetch fresh previews/lastAt (without `since`) so list shows latest messages immediately.
                 isSyncing = true
                 Task { [weak self] in
                     guard let self else { return }
@@ -158,9 +159,8 @@ final class AppStore: ObservableObject {
         let ok = await withTaskGroup(of: Bool.self) { group in
             group.addTask { @MainActor in
                 do {
-                    var payload: [String: JSONValue] = ["avatars": .string("ref")]
-                    if let rev = self.lastRevision { payload["since"] = .number(Double(rev)) }
-                    if let lk = self.lastLiveKey { payload["live"] = .string(lk) }
+                    // Omit `since` so ds-bot returns fresh `preview` & `lastAt` even if state.revision didn't bump.
+                    let payload: [String: JSONValue] = ["avatars": .string("ref")]
                     let res = try await client.callBot(endpoint: "state", payload: payload)
                     if res["ok"]?.boolValue == true, let value = res["value"] {
                         self.parseState(value)
@@ -264,16 +264,22 @@ final class AppStore: ObservableObject {
             reconnectTask?.cancel()
             reconnectAttempts = 0
             bannerError = nil
-            Task { await refreshState(forceFull: false) }
+            // Full state refresh (with avatars:ref, ~8KB) on connect so previews & lastAt are never stale.
+            Task { await refreshState(forceFull: true) }
         case .failed(let msg):
-            bannerError = msg
+            // Suppress transient background-resume socket abort noise; only show error after 3 failed retries.
+            if reconnectAttempts >= 3 {
+                bannerError = msg
+            } else {
+                bannerError = nil
+            }
             scheduleAutoReconnect()
         case .disconnected:
             if pairedHost != nil {
                 scheduleAutoReconnect()
             }
         case .connecting, .handshaking:
-            break
+            bannerError = nil
         }
     }
 
@@ -314,45 +320,56 @@ final class AppStore: ObservableObject {
             }
 
         case "message":
-            if let conv = activeConversation {
-                let botId = data["botId"]?.stringValue
-                let sessionId = data["sessionId"]?.stringValue
-                if botId == conv.id || sessionId == conv.sessionId {
-                    isStreaming = false
-                    streamingText = ""
-                    if let item = data["item"], let parsed = parseSingleMessage(item, fallbackIndex: messages.count) {
-                        if let existingIdx = messages.firstIndex(where: { $0.id == parsed.id }) {
-                            messages[existingIdx] = parsed
-                        } else {
-                            // Replace optimistic local echo if same user text
-                            if parsed.kind == "user",
-                               let localIdx = messages.lastIndex(where: { $0.id.hasPrefix("local-") && $0.text == parsed.text }) {
-                                messages[localIdx] = parsed
-                            } else {
-                                messages.append(parsed)
-                            }
-                        }
-                        if let hostId = pairedHost?.hostDeviceId {
-                            LocalCacheStore.shared.saveMessages(messages, hostDeviceId: hostId, conversationId: conv.id)
-                        }
-                    } else {
-                        scheduleRefresh(includeActiveChat: true)
-                    }
-                    return
-                }
+            let msgBotId = data["botId"]?.stringValue
+            let msgSessionId = data["sessionId"]?.stringValue
+            let parsedIncoming = data["item"].flatMap { parseSingleMessage($0, fallbackIndex: messages.count) }
+            // Immediately update sidebar preview & lastAt for that bot so unread dot & order update at 0ms
+            if let targetIdx = bots.firstIndex(where: { $0.id == msgBotId || $0.sessionId == msgSessionId }),
+               let inc = parsedIncoming, !inc.isEvent, !inc.text.isEmpty {
+                let b = bots[targetIdx]
+                let ts = (inc.timestamp?.timeIntervalSince1970 ?? Date().timeIntervalSince1970) * 1000.0
+                bots[targetIdx] = BotItem(
+                    id: b.id, name: b.name, role: b.role, model: b.model, engine: b.engine,
+                    instructions: b.instructions, workspace: b.workspace, avatarRef: b.avatarRef,
+                    avatarShape: b.avatarShape, preview: inc.text, lastAt: ts,
+                    colorHex: b.colorHex, sessionId: b.sessionId, isMain: b.isMain,
+                    isPrivate: b.isPrivate, isWorking: b.isWorking
+                )
+                NotificationManager.shared.updateBadgeCount(totalUnreadCount + approvals.count)
             }
-            scheduleRefresh(includeActiveChat: false)
+            if let conv = activeConversation, (msgBotId == conv.id || msgSessionId == conv.sessionId) {
+                isStreaming = false
+                streamingText = ""
+                if let parsed = parsedIncoming {
+                    if let existingIdx = messages.firstIndex(where: { $0.id == parsed.id }) {
+                        messages[existingIdx] = parsed
+                    } else if parsed.kind == "user",
+                              let localIdx = messages.lastIndex(where: { $0.id.hasPrefix("local-") && $0.text == parsed.text }) {
+                        messages[localIdx] = parsed
+                    } else {
+                        messages.append(parsed)
+                    }
+                    if let hostId = pairedHost?.hostDeviceId {
+                        LocalCacheStore.shared.saveMessages(messages, hostDeviceId: hostId, conversationId: conv.id)
+                    }
+                    markRead(id: conv.id, lastAt: Date().timeIntervalSince1970 * 1000.0)
+                } else {
+                    scheduleRefresh(includeActiveChat: true, forceFullState: true)
+                }
+                return
+            }
+            scheduleRefresh(includeActiveChat: false, forceFullState: true)
 
         case "room":
             let roomId = data["roomId"]?.stringValue
             if let conv = activeConversation, conv.kind == .room, (roomId == nil || roomId == conv.id) {
-                scheduleRefresh(includeActiveChat: true)
+                scheduleRefresh(includeActiveChat: true, forceFullState: true)
             } else {
-                scheduleRefresh(includeActiveChat: false)
+                scheduleRefresh(includeActiveChat: false, forceFullState: true)
             }
 
         case "revision", "live", "state":
-            scheduleRefresh(includeActiveChat: activeConversation != nil)
+            scheduleRefresh(includeActiveChat: activeConversation != nil, forceFullState: name == "revision")
 
         case "notice":
             let sender = data["name"]?.stringValue ?? "DS Bot"
@@ -366,19 +383,19 @@ final class AppStore: ObservableObject {
                     badge: totalUnreadCount + approvals.count + 1
                 )
             }
-            scheduleRefresh(includeActiveChat: botId != nil && botId == activeConversation?.id)
+            scheduleRefresh(includeActiveChat: botId != nil && botId == activeConversation?.id, forceFullState: true)
 
         default:
             break
         }
     }
 
-    private func scheduleRefresh(includeActiveChat: Bool) {
+    private func scheduleRefresh(includeActiveChat: Bool, forceFullState: Bool = false) {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled, let self else { return }
-            await self.refreshState(forceFull: false)
+            await self.refreshState(forceFull: forceFullState)
             if includeActiveChat, let conv = self.activeConversation {
                 await self.loadMessages(for: conv, silent: true)
             }

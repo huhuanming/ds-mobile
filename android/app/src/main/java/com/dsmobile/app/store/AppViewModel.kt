@@ -177,6 +177,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun reconnect() {
         reconnectJob?.cancel()
         reconnectAttempts = 0
+        _state.update { it.copy(bannerError = null) }
         val host = _state.value.pairedHost ?: return
         startClient(host)
     }
@@ -191,7 +192,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
                     runCatching {
-                        refreshState(forceFull = false)
+                        refreshState(forceFull = true)
                         _state.value.activeConversation?.let { loadMessages(it, silent = true) }
                         true
                     }.getOrDefault(false)
@@ -288,16 +289,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 reconnectJob?.cancel()
                 reconnectAttempts = 0
                 _state.update { it.copy(bannerError = null) }
-                viewModelScope.launch { refreshState(forceFull = false) }
+                viewModelScope.launch { refreshState(forceFull = true) }
             }
             is ConnectionState.Failed -> {
-                _state.update { it.copy(bannerError = cs.message) }
+                _state.update { it.copy(bannerError = if (reconnectAttempts >= 3) cs.message else null) }
                 scheduleAutoReconnect()
             }
             is ConnectionState.Disconnected -> {
                 if (_state.value.pairedHost != null) scheduleAutoReconnect()
             }
-            else -> Unit
+            is ConnectionState.Connecting, is ConnectionState.Handshaking -> {
+                _state.update { it.copy(bannerError = null) }
+            }
         }
     }
 
@@ -387,11 +390,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleRefresh(includeActiveChat: Boolean) {
+    private fun scheduleRefresh(includeActiveChat: Boolean, forceFullState: Boolean = false) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             delay(200)
-            refreshState(forceFull = false)
+            refreshState(forceFull = forceFullState)
             if (includeActiveChat) {
                 _state.value.activeConversation?.let { loadMessages(it, silent = true) }
             }
