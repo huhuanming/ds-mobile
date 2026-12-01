@@ -175,6 +175,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startClient(updated)
     }
 
+    fun updateLanServerURL(newURL: String) {
+        val current = _state.value.pairedHost ?: return
+        val trimmed = newURL.trim()
+        val normalized = if (trimmed.isEmpty()) {
+            null
+        } else {
+            val withScheme = if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) trimmed else "ws://$trimmed"
+            normalizeServerURL(withScheme)
+        }
+        val updated = current.copy(lanServerURL = normalized)
+        keyStore.savePairedHost(updated)
+        _state.update { it.copy(pairedHost = updated) }
+        startClient(updated)
+    }
+
     fun reconnect() {
         reconnectJob?.cancel()
         reconnectAttempts = 0

@@ -104,10 +104,12 @@ fun SettingsScreen(
     state: UiState,
     onReconnect: () -> Unit,
     onUpdateRelay: (String) -> Unit,
+    onUpdateLanRelay: (String) -> Unit,
     onClearCache: () -> Unit,
     onUnpair: () -> Unit,
 ) {
     var editingRelay by remember(state.pairedHost?.serverURL) { mutableStateOf(state.pairedHost?.serverURL.orEmpty()) }
+    var editingLanRelay by remember(state.pairedHost?.lanServerURL) { mutableStateOf(state.pairedHost?.lanServerURL.orEmpty()) }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
     val statusLabel = when (val cs = state.connectionState) {
@@ -150,6 +152,28 @@ fun SettingsScreen(
                         enabled = editingRelay.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("保存并切换 Relay") }
+                }
+            }
+
+            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("局域网加速地址 (LAN Fast-Path，可选)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "同一 Wi-Fi 下会先用 450ms 探测局域网直连，不可达时自动无缝回退到公网隧道；留空则自动尝试主机 .local 地址。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = editingLanRelay,
+                        onValueChange = { editingLanRelay = it },
+                        placeholder = { Text("ws://192.168.1.10:8787/v1/link", fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = { onUpdateLanRelay(editingLanRelay) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (editingLanRelay.isBlank()) "清空并恢复自动探测" else "保存并优先直连") }
                 }
             }
 

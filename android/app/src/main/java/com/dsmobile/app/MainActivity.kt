@@ -178,6 +178,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
                     state = state,
                     onReconnect = { viewModel.reconnect() },
                     onUpdateRelay = { viewModel.updateServerURL(it) },
+                    onUpdateLanRelay = { viewModel.updateLanServerURL(it) },
                     onClearCache = { viewModel.clearCache() },
                     onUnpair = { viewModel.unpair() },
                 )

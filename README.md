@@ -12,8 +12,8 @@ A mobile companion for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/d
 
 - **Zero-trust & self-hosted**: Run the lightweight WebSocket relay on your own Mac (`127.0.0.1:8787`) behind your own Cloudflare Tunnel or reverse proxy. Traffic is end-to-end encrypted with `Noise_IK_25519_ChaChaPoly_SHA256`, while the relay forwards ciphertext blindly and restricts host registration to direct loopback by default.
 - **Complete mobile companion**: Pair via QR code, follow live streaming replies in 1-on-1 and group chats, and handle approval requests on the go—with 23 animated DS Bot vector characters, unread indicators, and local notifications.
-- **Fast & resilient**: Instant startup from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection.
-- **Native iOS (17+)**: 100% SwiftUI + Apple `CryptoKit` with zero third-party Swift dependencies, Keychain device keys (`WhenUnlockedThisDeviceOnly`), `BGAppRefreshTask` background refresh, and LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
+- **Fast & resilient**: Instant startup from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection with LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
+- **Native iOS (17+)**: 100% SwiftUI + Apple `CryptoKit` with zero third-party Swift dependencies, Keychain device keys (`WhenUnlockedThisDeviceOnly`), and `BGAppRefreshTask` background refresh.
 - **Native Android (8.0+ / API 26+)**: Jetpack Compose + Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, `WorkManager` background sync, and CameraX + ZXing QR scanning without requiring Google Play Services.
 
 ---
