@@ -1,7 +1,9 @@
 package com.dsmobile.app.model
 
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 @Serializable
 enum class ConversationKind { BOT, ROOM, AGENT }
@@ -54,6 +56,25 @@ data class ToolStepItem(
     val status: String,
 )
 
+enum class PendingAttachmentKind { IMAGE, VIDEO, FILE }
+
+data class PendingAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: PendingAttachmentKind,
+    val name: String,
+    val mediaType: String,
+    val bytes: ByteArray,
+    val thumbnail: Bitmap? = null,
+)
+
+@Serializable
+data class MessageAttachmentSummary(
+    val id: String,
+    val kind: String, // "image", "video", "file"
+    val name: String,
+    val bytes: Int? = null,
+)
+
 @Serializable
 data class ChatMessageItem(
     val id: String,
@@ -64,6 +85,7 @@ data class ChatMessageItem(
     val thinking: String? = null,
     val thinkingMs: Int? = null,
     val steps: List<ToolStepItem> = emptyList(),
+    val attachments: List<MessageAttachmentSummary> = emptyList(),
     val timestampMs: Long? = null,
     val isEvent: Boolean = false,
 )

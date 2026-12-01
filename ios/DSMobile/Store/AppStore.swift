@@ -620,14 +620,18 @@ final class AppStore: ObservableObject {
 
     // MARK: - Actions
 
-    func sendMessage(_ text: String) async {
+    func sendMessage(_ text: String, attachments: [PendingAttachment] = []) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let conv = activeConversation, let client, isConnected else { return }
+        guard (!trimmed.isEmpty || !attachments.isEmpty), let conv = activeConversation, let client, isConnected else { return false }
         isSending = true
         defer { isSending = false }
 
+        let localId = "local-\(UUID().uuidString)"
+        let localAttachments = attachments.map {
+            MessageAttachmentSummary(id: $0.id, kind: $0.kind.rawValue, name: $0.name, bytes: $0.data.count)
+        }
         messages.append(ChatMessageItem(
-            id: "local-\(UUID().uuidString)",
+            id: localId,
             kind: "user",
             senderName: nil,
             senderColor: nil,
@@ -635,23 +639,72 @@ final class AppStore: ObservableObject {
             thinking: nil,
             thinkingMs: nil,
             steps: [],
+            attachments: localAttachments,
             timestamp: Date(),
             isEvent: false
         ))
 
         do {
-            let res = try await client.callBot(endpoint: "send", payload: [
+            var stagedImageIds: [String] = []
+            var stagedFileIds: [String] = []
+
+            for att in attachments {
+                let b64 = att.data.base64EncodedString()
+                if att.kind == .image {
+                    let stageRes = try await client.callBot(endpoint: "stage-image", payload: [
+                        "mediaType": .string(att.mediaType),
+                        "data": .string(b64),
+                        "name": .string(att.name),
+                    ])
+                    guard stageRes["ok"]?.boolValue == true,
+                          let id = stageRes["value"]?["id"]?.stringValue else {
+                        let msg = stageRes["error"]?["message"]?.stringValue ?? "图片上传失败"
+                        bannerError = msg
+                        messages.removeAll { $0.id == localId }
+                        return false
+                    }
+                    stagedImageIds.append(id)
+                } else {
+                    let stageRes = try await client.callBot(endpoint: "stage-file", payload: [
+                        "name": .string(att.name),
+                        "data": .string(b64),
+                    ])
+                    guard stageRes["ok"]?.boolValue == true,
+                          let id = stageRes["value"]?["id"]?.stringValue else {
+                        let msg = stageRes["error"]?["message"]?.stringValue ?? "文件上传失败"
+                        bannerError = msg
+                        messages.removeAll { $0.id == localId }
+                        return false
+                    }
+                    stagedFileIds.append(id)
+                }
+            }
+
+            var sendPayload: [String: JSONValue] = [
                 "sessionId": .string(conv.sessionId),
                 "text": .string(trimmed),
-            ])
+            ]
+            if !stagedImageIds.isEmpty {
+                sendPayload["images"] = .array(stagedImageIds.map { .string($0) })
+            }
+            if !stagedFileIds.isEmpty {
+                sendPayload["files"] = .array(stagedFileIds.map { .string($0) })
+            }
+
+            let res = try await client.callBot(endpoint: "send", payload: sendPayload)
             if res["ok"]?.boolValue != true {
                 bannerError = res["error"]?["message"]?.stringValue ?? "发送失败"
+                messages.removeAll { $0.id == localId }
+                return false
             }
             await refreshState(forceFull: false)
             await loadMessages(for: conv, silent: true)
             reconcileLivePolling()
+            return true
         } catch {
             bannerError = error.localizedDescription
+            messages.removeAll { $0.id == localId }
+            return false
         }
     }
 
@@ -902,7 +955,8 @@ final class AppStore: ObservableObject {
         let id = item["id"]?.stringValue ?? seqId ?? "msg-\(idx)"
         let kind = item["kind"]?.stringValue ?? item["role"]?.stringValue ?? "bot"
         let text = extractText(from: item)
-        if text.isEmpty && kind != "event" { return nil }
+        let attachments = extractAttachments(from: item, messageId: id)
+        if text.isEmpty && attachments.isEmpty && kind != "event" { return nil }
 
         let tsMs = item["time"]?.doubleValue ?? item["timestamp"]?.doubleValue
         let date = tsMs.map { Date(timeIntervalSince1970: $0 > 1e12 ? $0 / 1000.0 : $0) }
@@ -926,9 +980,31 @@ final class AppStore: ObservableObject {
             thinking: thinking,
             thinkingMs: thinkingMs,
             steps: steps,
+            attachments: attachments,
             timestamp: date,
             isEvent: kind == "event"
         )
+    }
+
+    private func extractAttachments(from item: JSONValue, messageId: String) -> [MessageAttachmentSummary] {
+        var list: [MessageAttachmentSummary] = []
+        if let imgs = item["images"]?.arrayValue {
+            for (i, img) in imgs.enumerated() {
+                let attId = img["attachmentId"]?.stringValue ?? "\(messageId)-img-\(i)"
+                let name = img["name"]?.stringValue ?? "图片 \(i + 1)"
+                list.append(MessageAttachmentSummary(id: attId, kind: "image", name: name, bytes: img["bytes"]?.intValue))
+            }
+        }
+        if let files = item["files"]?.arrayValue {
+            for (i, f) in files.enumerated() {
+                let attId = f["attachmentId"]?.stringValue ?? "\(messageId)-file-\(i)"
+                let name = f["name"]?.stringValue ?? "文件 \(i + 1)"
+                let lower = name.lowercased()
+                let isVideo = lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".m4v") || lower.hasSuffix(".webm")
+                list.append(MessageAttachmentSummary(id: attId, kind: isVideo ? "video" : "file", name: name, bytes: f["bytes"]?.intValue))
+            }
+        }
+        return list
     }
 
     private func extractText(from item: JSONValue) -> String {

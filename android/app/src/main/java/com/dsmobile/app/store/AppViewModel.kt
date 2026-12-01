@@ -17,6 +17,9 @@ import com.dsmobile.app.model.BotItem
 import com.dsmobile.app.model.BotRuntimeDetail
 import com.dsmobile.app.model.ChatMessageItem
 import com.dsmobile.app.model.ConversationKind
+import com.dsmobile.app.model.MessageAttachmentSummary
+import com.dsmobile.app.model.PendingAttachment
+import com.dsmobile.app.model.PendingAttachmentKind
 import com.dsmobile.app.model.RoomItem
 import com.dsmobile.app.model.ToolStepItem
 import com.dsmobile.app.network.ConnectionState
@@ -629,39 +632,101 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return activeClient.callBot(ep, payload)
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(
+        text: String,
+        attachments: List<PendingAttachment> = emptyList(),
+        onFailed: (() -> Unit)? = null,
+    ) {
         val trimmed = text.trim()
         val conv = _state.value.activeConversation ?: return
         val activeClient = client ?: return
-        if (trimmed.isEmpty() || !_state.value.isConnected) return
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || !_state.value.isConnected) return
 
+        val localId = "local-${UUID.randomUUID()}"
+        val localAttachments = attachments.map {
+            MessageAttachmentSummary(
+                id = it.id,
+                kind = it.kind.name.lowercase(),
+                name = it.name,
+                bytes = it.bytes.size,
+            )
+        }
         val localMsg = ChatMessageItem(
-            id = "local-${UUID.randomUUID()}",
+            id = localId,
             kind = "user",
             text = trimmed,
+            attachments = localAttachments,
             timestampMs = System.currentTimeMillis(),
         )
         _state.update { it.copy(isSending = true, messages = it.messages + localMsg) }
 
         viewModelScope.launch {
             try {
+                val stagedImageIds = mutableListOf<String>()
+                val stagedFileIds = mutableListOf<String>()
+
+                for (att in attachments) {
+                    val b64 = Base64.encodeToString(att.bytes, Base64.NO_WRAP)
+                    if (att.kind == PendingAttachmentKind.IMAGE) {
+                        val stageRes = activeClient.callBot("stage-image", buildJsonObject {
+                            put("mediaType", JsonPrimitive(att.mediaType))
+                            put("data", JsonPrimitive(b64))
+                            put("name", JsonPrimitive(att.name))
+                        }).jsonObject
+                        val id = stageRes["value"]?.jsonObject?.get("id")?.jsonPrimitive?.content
+                        if (stageRes["ok"]?.jsonPrimitive?.booleanOrNull != true || id.isNullOrEmpty()) {
+                            val err = stageRes["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "图片上传失败"
+                            _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
+                            onFailed?.invoke()
+                            return@launch
+                        }
+                        stagedImageIds.add(id)
+                    } else {
+                        val stageRes = activeClient.callBot("stage-file", buildJsonObject {
+                            put("name", JsonPrimitive(att.name))
+                            put("data", JsonPrimitive(b64))
+                        }).jsonObject
+                        val id = stageRes["value"]?.jsonObject?.get("id")?.jsonPrimitive?.content
+                        if (stageRes["ok"]?.jsonPrimitive?.booleanOrNull != true || id.isNullOrEmpty()) {
+                            val err = stageRes["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "文件上传失败"
+                            _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
+                            onFailed?.invoke()
+                            return@launch
+                        }
+                        stagedFileIds.add(id)
+                    }
+                }
+
                 val res = activeClient.callBot("send", buildJsonObject {
                     put("sessionId", JsonPrimitive(conv.sessionId))
                     put("text", JsonPrimitive(trimmed))
+                    if (stagedImageIds.isNotEmpty()) {
+                        put("images", kotlinx.serialization.json.JsonArray(stagedImageIds.map { JsonPrimitive(it) }))
+                    }
+                    if (stagedFileIds.isNotEmpty()) {
+                        put("files", kotlinx.serialization.json.JsonArray(stagedFileIds.map { JsonPrimitive(it) }))
+                    }
                 }).jsonObject
                 if (res["ok"]?.jsonPrimitive?.booleanOrNull != true) {
                     val err = res["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "发送失败"
-                    _state.update { it.copy(bannerError = err) }
+                    _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
+                    onFailed?.invoke()
+                    return@launch
                 }
                 refreshState(forceFull = false)
                 loadMessages(conv, silent = true)
                 reconcileLivePolling()
             } catch (e: Exception) {
-                _state.update { it.copy(bannerError = e.message) }
+                _state.update { st -> st.copy(bannerError = e.message, messages = st.messages.filterNot { it.id == localId }) }
+                onFailed?.invoke()
             } finally {
                 _state.update { it.copy(isSending = false) }
             }
         }
+    }
+
+    fun reportError(message: String) {
+        _state.update { it.copy(bannerError = message) }
     }
 
     fun stopCurrentWork() {
@@ -928,7 +993,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val id = obj["id"]?.jsonPrimitive?.content ?: seqId ?: "msg-$idx"
         val kind = obj["kind"]?.jsonPrimitive?.content ?: obj["role"]?.jsonPrimitive?.content ?: "bot"
         val text = extractText(obj)
-        if (text.isEmpty() && kind != "event") return null
+        val attachments = extractAttachments(obj, id)
+        if (text.isEmpty() && attachments.isEmpty() && kind != "event") return null
         val steps = obj["steps"]?.jsonArray?.mapIndexedNotNull { sIdx, sElem ->
             val sObj = sElem as? JsonObject ?: return@mapIndexedNotNull null
             ToolStepItem(
@@ -949,9 +1015,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             thinking = obj["thinking"]?.jsonPrimitive?.content ?: obj["reasoning"]?.jsonPrimitive?.content,
             thinkingMs = obj["thinkingMs"]?.jsonPrimitive?.intOrNull ?: obj["duration"]?.jsonPrimitive?.intOrNull,
             steps = steps,
+            attachments = attachments,
             timestampMs = ts?.let { if (it > 1e12) it.toLong() else (it * 1000).toLong() },
             isEvent = kind == "event",
         )
+    }
+
+    private fun extractAttachments(obj: JsonObject, messageId: String): List<MessageAttachmentSummary> {
+        val out = mutableListOf<MessageAttachmentSummary>()
+        obj["images"]?.jsonArray?.forEachIndexed { i, elem ->
+            val img = elem as? JsonObject ?: return@forEachIndexed
+            val attId = img["attachmentId"]?.jsonPrimitive?.content ?: "$messageId-img-$i"
+            val name = img["name"]?.jsonPrimitive?.content ?: "图片 ${i + 1}"
+            out.add(MessageAttachmentSummary(attId, "image", name, img["bytes"]?.jsonPrimitive?.intOrNull))
+        }
+        obj["files"]?.jsonArray?.forEachIndexed { i, elem ->
+            val f = elem as? JsonObject ?: return@forEachIndexed
+            val attId = f["attachmentId"]?.jsonPrimitive?.content ?: "$messageId-file-$i"
+            val name = f["name"]?.jsonPrimitive?.content ?: "文件 ${i + 1}"
+            val lower = name.lowercase()
+            val isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".m4v") || lower.endsWith(".webm")
+            out.add(MessageAttachmentSummary(attId, if (isVideo) "video" else "file", name, f["bytes"]?.jsonPrimitive?.intOrNull))
+        }
+        return out
     }
 
     private fun extractText(obj: JsonObject): String {

@@ -1,5 +1,10 @@
 package com.dsmobile.app.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,30 +15,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -57,11 +70,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +90,13 @@ import com.dsmobile.app.model.BotItem
 import com.dsmobile.app.model.ChatMessageItem
 import com.dsmobile.app.model.ConversationKind
 import com.dsmobile.app.model.DSColors
+import com.dsmobile.app.model.PendingAttachment
+import com.dsmobile.app.model.PendingAttachmentKind
+import com.dsmobile.app.store.AttachmentHelper
 import com.dsmobile.app.store.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,7 +104,8 @@ fun ChatScreen(
     state: UiState,
     conversation: ActiveConversation,
     onBack: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, List<PendingAttachment>, () -> Unit) -> Unit,
+    onReportError: (String) -> Unit,
     onStop: () -> Unit,
     onLoadEarlier: () -> Unit,
     onRefresh: () -> Unit,
@@ -89,10 +113,44 @@ fun ChatScreen(
     onAnswerApproval: (ApprovalItem, Boolean) -> Unit,
     onLoadBotDetail: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    var isPreparingAttachment by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showBotDetail by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    fun ingestUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        coroutineScope.launch {
+            isPreparingAttachment = true
+            try {
+                for (uri in uris) {
+                    val prepared = withContext(Dispatchers.IO) {
+                        runCatching { AttachmentHelper.prepareFromUri(context, uri) }
+                    }
+                    prepared.onSuccess { att ->
+                        pendingAttachments = pendingAttachments + att
+                    }.onFailure { err ->
+                        onReportError(err.message ?: "无法读取所选附件")
+                    }
+                }
+            } finally {
+                isPreparingAttachment = false
+            }
+        }
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(6),
+    ) { uris -> ingestUris(uris) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris -> ingestUris(uris) }
 
     val activeBot = remember(state.bots, conversation) {
         if (conversation.kind == ConversationKind.BOT) state.bots.firstOrNull { it.id == conversation.id } else null
@@ -304,12 +362,133 @@ fun ChatScreen(
 
         HorizontalDivider()
 
+        // Pending attachments preview strip (sent together with text)
+        if (pendingAttachments.isNotEmpty() || isPreparingAttachment) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(pendingAttachments, key = { it.id }) { att ->
+                    Box(modifier = Modifier.padding(top = 4.dp, end = 4.dp)) {
+                        if (att.thumbnail != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = att.thumbnail.asImageBitmap(),
+                                    contentDescription = att.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (att.kind == PendingAttachmentKind.VIDEO) {
+                                    Icon(
+                                        Icons.Filled.PlayCircleFilled,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .height(60.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (att.kind == PendingAttachmentKind.VIDEO) Icons.Filled.Videocam else Icons.Filled.Description,
+                                    contentDescription = null,
+                                    tint = DSColors.Accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.widthIn(max = 120.dp)) {
+                                    Text(att.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        AttachmentHelper.formatByteCount(att.bytes.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .clickable { pendingAttachments = pendingAttachments.filterNot { it.id == att.id } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+                if (isPreparingAttachment) {
+                    item(key = "att-loading") {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("处理中...", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
         // Floating Composer
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box {
+                IconButton(
+                    onClick = { showAttachMenu = true },
+                    enabled = !state.isSending && !isPreparingAttachment,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.AddCircle,
+                        contentDescription = "添加附件",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("照片 / 视频") },
+                        leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null) },
+                        onClick = {
+                            showAttachMenu = false
+                            mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("选择文件") },
+                        leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
+                        onClick = {
+                            showAttachMenu = false
+                            filePicker.launch(arrayOf("*/*"))
+                        },
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -326,12 +505,19 @@ fun ChatScreen(
                     Icon(Icons.Filled.Stop, contentDescription = "停止", tint = Color.White)
                 }
             } else {
-                val canSend = draft.isNotBlank() && !state.isSending
+                val canSend = (draft.isNotBlank() || pendingAttachments.isNotEmpty()) && !state.isSending && !isPreparingAttachment
                 IconButton(
                     onClick = {
                         val txt = draft
+                        val atts = pendingAttachments
                         draft = ""
-                        onSend(txt)
+                        pendingAttachments = emptyList()
+                        onSend(txt, atts) {
+                            if (draft.isEmpty() && pendingAttachments.isEmpty()) {
+                                draft = txt
+                                pendingAttachments = atts
+                            }
+                        }
                     },
                     enabled = canSend,
                     modifier = Modifier
@@ -339,11 +525,15 @@ fun ChatScreen(
                         .clip(CircleShape)
                         .background(if (canSend) DSColors.Accent else MaterialTheme.colorScheme.surfaceVariant),
                 ) {
-                    Icon(
-                        Icons.Filled.ArrowUpward,
-                        contentDescription = "发送",
-                        tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (state.isSending) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(
+                            Icons.Filled.ArrowUpward,
+                            contentDescription = "发送",
+                            tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -426,14 +616,58 @@ private fun MessageRow(
 
     if (message.kind == "user") {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(DSColors.Accent)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.widthIn(max = 300.dp),
             ) {
-                Text(message.text, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                if (message.attachments.isNotEmpty()) {
+                    message.attachments.forEach { att ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(DSColors.Accent.copy(alpha = 0.85f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = when (att.kind) {
+                                    "image" -> Icons.Filled.Image
+                                    "video" -> Icons.Filled.Videocam
+                                    else -> Icons.Filled.Description
+                                },
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = att.name,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (att.bytes != null && att.bytes > 0) {
+                                Text(
+                                    text = AttachmentHelper.formatByteCount(att.bytes),
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (message.text.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(DSColors.Accent)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(message.text, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         }
         return

@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
@@ -6,6 +8,11 @@ struct ChatView: View {
 
     @AppStorage("chat.layout.flat") private var flatLayout = false
     @State private var draft = ""
+    @State private var pendingAttachments: [PendingAttachment] = []
+    @State private var showPhotosPicker = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
+    @State private var isPreparingAttachment = false
     @State private var showBotDetail = false
     @FocusState private var composerFocused: Bool
 
@@ -226,8 +233,54 @@ struct ChatView: View {
 
             Divider()
 
+            // Pending attachments preview strip (sent together with text)
+            if !pendingAttachments.isEmpty || isPreparingAttachment {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(pendingAttachments) { item in
+                            PendingAttachmentChip(item: item) {
+                                pendingAttachments.removeAll { $0.id == item.id }
+                            }
+                        }
+                        if isPreparingAttachment {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("处理中...")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                }
+                .background(Color(.systemBackground))
+            }
+
             // DS Bot Floating Composer Bar
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button {
+                        showPhotosPicker = true
+                    } label: {
+                        Label("照片 / 视频", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("选择文件", systemImage: "doc")
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(Color(.secondaryLabel))
+                }
+                .disabled(store.isSending || isPreparingAttachment)
+
                 TextField("给 \(conversation.title) 发消息...", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($composerFocused)
@@ -244,21 +297,62 @@ struct ChatView: View {
                             .foregroundStyle(.red)
                     }
                 } else {
+                    let canSend = (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty)
+                        && !store.isSending
+                        && !isPreparingAttachment
                     Button {
                         let text = draft
+                        let atts = pendingAttachments
                         draft = ""
-                        Task { await store.sendMessage(text) }
+                        pendingAttachments = []
+                        Task {
+                            let ok = await store.sendMessage(text, attachments: atts)
+                            if !ok && draft.isEmpty && pendingAttachments.isEmpty {
+                                draft = text
+                                pendingAttachments = atts
+                            }
+                        }
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 32))
-                            .foregroundStyle(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color(.tertiaryLabel) : Color.dsAccent)
+                        if store.isSending {
+                            ProgressView()
+                                .frame(width: 32, height: 32)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 32))
+                                .foregroundStyle(canSend ? Color.dsAccent : Color(.tertiaryLabel))
+                        }
                     }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSending)
+                    .disabled(!canSend)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color(.systemBackground))
+        }
+        .photosPicker(
+            isPresented: $showPhotosPicker,
+            selection: $selectedPhotoItems,
+            maxSelectionCount: 6,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            selectedPhotoItems = []
+            Task {
+                await handleSelectedPhotos(items)
+            }
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await handleSelectedFiles(urls) }
+            case .failure(let error):
+                store.bannerError = error.localizedDescription
+            }
         }
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -299,6 +393,94 @@ struct ChatView: View {
         .onDisappear {
             store.closeConversation()
         }
+    }
+
+    private func handleSelectedPhotos(_ items: [PhotosPickerItem]) async {
+        isPreparingAttachment = true
+        defer { isPreparingAttachment = false }
+        for item in items {
+            do {
+                let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                if isVideo {
+                    if let video = try await item.loadTransferable(type: VideoTransferable.self) {
+                        defer { try? FileManager.default.removeItem(at: video.url) }
+                        let prepared = try await AttachmentHelper.prepareVideo(url: video.url)
+                        pendingAttachments.append(prepared)
+                    }
+                } else if let data = try await item.loadTransferable(type: Data.self) {
+                    let prepared = try AttachmentHelper.prepareImage(data: data, suggestedName: nil)
+                    pendingAttachments.append(prepared)
+                }
+            } catch {
+                store.bannerError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleSelectedFiles(_ urls: [URL]) async {
+        isPreparingAttachment = true
+        defer { isPreparingAttachment = false }
+        for url in urls {
+            do {
+                let prepared = try await AttachmentHelper.prepareFile(url: url)
+                pendingAttachments.append(prepared)
+            } catch {
+                store.bannerError = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PendingAttachmentChip: View {
+    let item: PendingAttachment
+    let onRemove: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if let thumbData = item.thumbnailData, let uiImage = UIImage(data: thumbData) {
+                ZStack {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 60, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if item.kind == .video {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(.white)
+                            .shadow(radius: 3)
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: item.kind == .video ? "film" : "doc.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.dsAccent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: 110, alignment: .leading)
+                        Text(AttachmentHelper.formatByteCount(item.data.count))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+                .frame(height: 60)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            Button(action: onRemove) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white, Color.black.opacity(0.65))
+            }
+            .offset(x: 5, y: -5)
+        }
+        .padding(.top, 5)
+        .padding(.trailing, 5)
     }
 }
 
@@ -362,13 +544,39 @@ private struct MessageRowView: View {
         } else if message.kind == "user" {
             HStack {
                 Spacer(minLength: 48)
-                Text(message.text)
-                    .font(.body)
-                    .foregroundStyle(.white)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color.dsAccent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !message.attachments.isEmpty {
+                        VStack(alignment: .trailing, spacing: 4) {
+                            ForEach(message.attachments) { att in
+                                HStack(spacing: 6) {
+                                    Image(systemName: att.kind == "image" ? "photo" : (att.kind == "video" ? "film" : "doc.fill"))
+                                        .font(.caption)
+                                    Text(att.name)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    if let bytes = att.bytes, bytes > 0 {
+                                        Text(AttachmentHelper.formatByteCount(bytes))
+                                            .font(.caption2)
+                                            .opacity(0.8)
+                                    }
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.dsAccent.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        }
+                    }
+                    if !message.text.isEmpty {
+                        Text(message.text)
+                            .font(.body)
+                            .foregroundStyle(.white)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.dsAccent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+                }
             }
         } else {
             HStack(alignment: .top, spacing: 10) {

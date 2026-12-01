@@ -58,6 +58,28 @@ struct ToolStepItem: Identifiable, Equatable, Codable {
     let status: String
 }
 
+enum PendingAttachmentKind: String, Equatable {
+    case image
+    case video
+    case file
+}
+
+struct PendingAttachment: Identifiable, Equatable {
+    let id: String = UUID().uuidString
+    let kind: PendingAttachmentKind
+    let name: String
+    let mediaType: String
+    let data: Data
+    let thumbnailData: Data?
+}
+
+struct MessageAttachmentSummary: Identifiable, Equatable, Codable {
+    let id: String
+    let kind: String // "image", "video", "file"
+    let name: String
+    let bytes: Int?
+}
+
 struct ChatMessageItem: Identifiable, Equatable, Codable {
     let id: String
     let kind: String // "user", "bot", "assistant", "event"
@@ -67,8 +89,54 @@ struct ChatMessageItem: Identifiable, Equatable, Codable {
     let thinking: String?
     let thinkingMs: Int?
     let steps: [ToolStepItem]
+    let attachments: [MessageAttachmentSummary]
     let timestamp: Date?
     let isEvent: Bool
+
+    init(
+        id: String,
+        kind: String,
+        senderName: String?,
+        senderColor: String?,
+        text: String,
+        thinking: String?,
+        thinkingMs: Int?,
+        steps: [ToolStepItem],
+        attachments: [MessageAttachmentSummary] = [],
+        timestamp: Date?,
+        isEvent: Bool
+    ) {
+        self.id = id
+        self.kind = kind
+        self.senderName = senderName
+        self.senderColor = senderColor
+        self.text = text
+        self.thinking = thinking
+        self.thinkingMs = thinkingMs
+        self.steps = steps
+        self.attachments = attachments
+        self.timestamp = timestamp
+        self.isEvent = isEvent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, senderName, senderColor, text, thinking, thinkingMs, steps, attachments, timestamp, isEvent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        senderName = try c.decodeIfPresent(String.self, forKey: .senderName)
+        senderColor = try c.decodeIfPresent(String.self, forKey: .senderColor)
+        text = try c.decode(String.self, forKey: .text)
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
+        thinkingMs = try c.decodeIfPresent(Int.self, forKey: .thinkingMs)
+        steps = try c.decodeIfPresent([ToolStepItem].self, forKey: .steps) ?? []
+        attachments = try c.decodeIfPresent([MessageAttachmentSummary].self, forKey: .attachments) ?? []
+        timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp)
+        isEvent = try c.decodeIfPresent(Bool.self, forKey: .isEvent) ?? false
+    }
 }
 
 struct ApprovalItem: Identifiable, Equatable {
