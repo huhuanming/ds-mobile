@@ -11,6 +11,7 @@ struct LocalDeviceIdentity: Codable {
 
 struct PairedHostConfig: Codable, Equatable {
     var serverURL: String
+    var lanServerURL: String?
     let hostDeviceId: String
     let hostPublicKey: String
     var hostName: String

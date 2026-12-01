@@ -18,6 +18,7 @@ data class LocalDeviceIdentity(
 @Serializable
 data class PairedHostConfig(
     val serverURL: String,
+    val lanServerURL: String? = null,
     val hostDeviceId: String,
     val hostPublicKey: String,
     val hostName: String,

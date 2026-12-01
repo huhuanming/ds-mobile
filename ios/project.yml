@@ -37,6 +37,7 @@ targets:
       properties:
         CFBundleDisplayName: DS Mobile
         NSCameraUsageDescription: 扫描 DeepSeek Harness / DS Bot 配对二维码
+        NSLocalNetworkUsageDescription: 在同 Wi-Fi 下优先直连本机 Relay 以实现毫秒级重连
         UILaunchScreen: {}
         UIBackgroundModes:
           - fetch

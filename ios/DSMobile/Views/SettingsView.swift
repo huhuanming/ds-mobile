@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @State private var editingRelayURL = ""
+    @State private var editingLanURL = ""
     @State private var showUnpairConfirm = false
 
     var body: some View {
@@ -10,6 +11,7 @@ struct SettingsView: View {
             Form {
                 Section("连接状态") {
                     LabeledContent("主机名称", value: store.hostDisplayName)
+                    LabeledContent("当前通道", value: store.activeTransportLabel)
                     LabeledContent("加密协议", value: "Noise_IK_25519_ChaChaPoly_SHA256")
                     LabeledContent("当前状态") {
                         Text(statusLabel)
@@ -20,15 +22,21 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("自建中继地址 (Cloudflare Tunnel)") {
-                    TextField("wss://ds.yourdomain.com/v1/link", text: $editingRelayURL)
+                Section("自建中继地址 (局域网优先 + 公网回落)") {
+                    TextField("公网: wss://ds.yourdomain.com/v1/link", text: $editingRelayURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.system(.caption, design: .monospaced))
+
+                    TextField("局域网(可选，默认自动): ws://Mac.local:8787/v1/link", text: $editingLanURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .font(.system(.caption, design: .monospaced))
 
                     Button("保存并切换 Relay") {
-                        store.updateServerURL(editingRelayURL)
+                        store.updateServerURL(editingRelayURL, lanURL: editingLanURL)
                     }
                     .disabled(editingRelayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -64,6 +72,7 @@ struct SettingsView: View {
             .navigationTitle("安全与连接")
             .onAppear {
                 editingRelayURL = store.pairedHost?.serverURL ?? ""
+                editingLanURL = store.pairedHost?.lanServerURL ?? ""
             }
             .confirmationDialog("确定要解除与当前 Mac 的配对吗？", isPresented: $showUnpairConfirm, titleVisibility: .visible) {
                 Button("解除配对", role: .destructive) {

@@ -65,6 +65,7 @@ data class UiState(
     val hasMoreMessages: Boolean = false,
     val isSending: Boolean = false,
     val isSyncing: Boolean = false,
+    val activeTransportLabel: String = "公网隧道",
     val bannerError: String? = null,
     val botDetails: Map<String, BotRuntimeDetail> = emptyMap(),
     val lastReadAt: Map<String, Double> = emptyMap(),
@@ -190,7 +191,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _state.update { it.copy(isSyncing = true) }
             viewModelScope.launch {
-                val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                val ok = kotlinx.coroutines.withTimeoutOrNull(6000L) {
                     runCatching {
                         refreshState(forceFull = true)
                         _state.value.activeConversation?.let { loadMessages(it, silent = true) }
@@ -249,6 +250,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return s
     }
 
+    private fun lanCandidateURL(host: PairedHostConfig): String? {
+        val explicit = host.lanServerURL?.trim()
+        if (!explicit.isNullOrEmpty()) return normalizeServerURL(explicit)
+        val name = host.hostName.trim()
+        if (name.endsWith(".local") && !name.contains(" ")) return "ws://$name:8787/v1/link"
+        return null
+    }
+
+    private suspend fun resolveFastestURL(host: PairedHostConfig): Pair<String, Boolean> {
+        if (host.serverURL.startsWith("ws://127.0.0.1") || host.serverURL.startsWith("ws://localhost")) {
+            return host.serverURL to true
+        }
+        val lanWS = lanCandidateURL(host) ?: return host.serverURL to false
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                val uri = java.net.URI(lanWS)
+                val port = if (uri.port > 0) uri.port else 8787
+                val probeClient = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(450, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(450, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .callTimeout(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build()
+                val req = okhttp3.Request.Builder().url("http://${uri.host}:$port/healthz").build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) return@withContext lanWS to true
+                }
+            } catch (_: Exception) {
+            }
+            host.serverURL to false
+        }
+    }
+
     private fun startClient(host: PairedHostConfig) {
         val prev = client
         var created: RelayClient? = null
@@ -279,7 +312,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         created = newClient
         client = newClient
         prev?.disconnect()
-        newClient.connect()
+        viewModelScope.launch {
+            val (chosenURL, isLAN) = resolveFastestURL(host)
+            if (client !== created) return@launch
+            _state.update { it.copy(activeTransportLabel = if (isLAN) "局域网直连 (LAN)" else "公网隧道 (Cloudflare)") }
+            newClient.connect(chosenURL)
+        }
     }
 
     private fun handleConnectionState(cs: ConnectionState) {
@@ -309,7 +347,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         reconnectJob?.cancel()
         val attempt = reconnectAttempts
         reconnectAttempts = min(reconnectAttempts + 1, 6)
-        val delayMs = (min(2.0.pow(attempt.toDouble()), 15.0) * 1000.0).toLong()
+        val delayMs = if (attempt == 0) 300L else (min(2.0.pow((attempt - 1).toDouble()), 15.0) * 1000.0).toLong()
         reconnectJob = viewModelScope.launch {
             delay(delayMs)
             if (_state.value.pairedHost != null && !_state.value.isConnected) {

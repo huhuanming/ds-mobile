@@ -21,6 +21,7 @@ actor RelayClient {
     private let outgoingCodec = SecureFragmentCodec()
 
     private var connectionId: String?
+    private var activeURL: String?
     private var sendCounter: Int = 0
     private var recvLastCounter: Int = -1
     private var isRunning = false
@@ -51,12 +52,14 @@ actor RelayClient {
         self.host = newHost
     }
 
-    func connect() {
+    func connect(resolvedURL: String? = nil) {
         disconnect()
         isRunning = true
         onStateChange?(.connecting)
 
-        guard let url = URL(string: host.serverURL) else {
+        let targetStr = resolvedURL ?? host.serverURL
+        self.activeURL = targetStr
+        guard let url = URL(string: targetStr) else {
             onStateChange?(.failed("无效的 Relay 地址"))
             return
         }

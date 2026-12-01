@@ -23,6 +23,7 @@ final class AppStore: ObservableObject {
     @Published var hasMoreMessages = false
     @Published var isSending = false
     @Published var isSyncing = false
+    @Published var activeTransportLabel: String = "公网隧道"
     @Published var bannerError: String?
     @Published var botDetails: [String: BotRuntimeDetail] = [:]
     @Published var lastReadAt: [String: Double] = (UserDefaults.standard.dictionary(forKey: "dsmobile.lastReadAt") as? [String: Double]) ?? [:]
@@ -114,9 +115,13 @@ final class AppStore: ObservableObject {
         startClient(with: config)
     }
 
-    func updateServerURL(_ newURL: String) {
+    func updateServerURL(_ newURL: String, lanURL: String? = nil) {
         guard var host = pairedHost else { return }
         host.serverURL = Self.normalizeServerURL(newURL)
+        if let lanURL {
+            let trimmed = lanURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.lanServerURL = trimmed.isEmpty ? nil : Self.normalizeServerURL(trimmed)
+        }
         KeychainStore.shared.savePairedHost(host)
         self.pairedHost = host
         startClient(with: host)
@@ -141,7 +146,7 @@ final class AppStore: ObservableObject {
                 isSyncing = true
                 Task { [weak self] in
                     guard let self else { return }
-                    let alive = await self.probeAndRefresh(timeoutSeconds: 3.5)
+                    let alive = await self.probeAndRefresh(timeoutSeconds: 6.0)
                     self.isSyncing = false
                     if !alive {
                         self.reconnect()
@@ -223,6 +228,48 @@ final class AppStore: ObservableObject {
         return s
     }
 
+    private func lanCandidateURL(for host: PairedHostConfig) -> String? {
+        if let explicit = host.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return Self.normalizeServerURL(explicit)
+        }
+        let cleanName = host.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanName.hasSuffix(".local"), !cleanName.contains(" ") {
+            return "ws://\(cleanName):8787/v1/link"
+        }
+        return nil
+    }
+
+    /// Probes local LAN Relay /healthz with a 450ms timeout; falls back seamlessly to WAN Cloudflare Tunnel.
+    private func resolveFastestURL(for host: PairedHostConfig) async -> (url: String, isLAN: Bool) {
+        if host.serverURL.hasPrefix("ws://127.0.0.1") || host.serverURL.hasPrefix("ws://localhost") {
+            return (host.serverURL, true)
+        }
+        guard let lanWS = lanCandidateURL(for: host),
+              let wsComponents = URLComponents(string: lanWS),
+              let lanHost = wsComponents.host else {
+            return (host.serverURL, false)
+        }
+        let port = wsComponents.port ?? 8787
+        guard let healthURL = URL(string: "http://\(lanHost):\(port)/healthz") else {
+            return (host.serverURL, false)
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.45
+        cfg.timeoutIntervalForResource = 0.50
+        cfg.waitsForConnectivity = false
+        let probeSession = URLSession(configuration: cfg)
+        defer { probeSession.invalidateAndCancel() }
+        do {
+            let (_, resp) = try await probeSession.data(from: healthURL)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                return (lanWS, true)
+            }
+        } catch {
+            // Not on same LAN (e.g. cellular 5G) — fall back to WAN tunnel immediately
+        }
+        return (host.serverURL, false)
+    }
+
     private func startClient(with host: PairedHostConfig) {
         let previous = self.client
         let newClient = RelayClient(identity: identity, host: host)
@@ -253,7 +300,12 @@ final class AppStore: ObservableObject {
                     }
                 }
             )
-            await newClient.connect()
+            let chosen = await self.resolveFastestURL(for: host)
+            await MainActor.run {
+                guard self.client === newClient else { return }
+                self.activeTransportLabel = chosen.isLAN ? "局域网直连 (LAN)" : "公网隧道 (Cloudflare)"
+            }
+            await newClient.connect(resolvedURL: chosen.url)
         }
     }
 
@@ -288,7 +340,7 @@ final class AppStore: ObservableObject {
         reconnectTask?.cancel()
         let attempt = reconnectAttempts
         reconnectAttempts = min(reconnectAttempts + 1, 6)
-        let delaySecs = min(pow(2.0, Double(attempt)), 15.0)
+        let delaySecs = attempt == 0 ? 0.3 : min(pow(2.0, Double(attempt - 1)), 15.0)
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySecs * 1_000_000_000))
             guard !Task.isCancelled, let self, self.pairedHost != nil, !self.isConnected else { return }

@@ -69,13 +69,13 @@ class RelayClient(
     private val pendingRPCs = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
     private var pingJob: Job? = null
 
-    fun connect() {
+    fun connect(resolvedURL: String? = null) {
         disconnect()
         isRunning = true
         onStateChange(ConnectionState.Connecting)
 
         val request = try {
-            Request.Builder().url(host.serverURL).build()
+            Request.Builder().url(resolvedURL ?: host.serverURL).build()
         } catch (e: Exception) {
             onStateChange(ConnectionState.Failed("无效的 Relay 地址"))
             return

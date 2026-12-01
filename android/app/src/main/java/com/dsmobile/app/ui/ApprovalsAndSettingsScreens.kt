@@ -128,6 +128,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("连接状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     KeyValueRow("主机名称", state.hostDisplayName)
+                    KeyValueRow("当前通道", state.activeTransportLabel)
                     KeyValueRow("加密协议", "Noise_IK_25519_ChaChaPoly_SHA256")
                     KeyValueRow("当前状态", statusLabel)
                     Button(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) { Text("立即重连") }
