@@ -2,6 +2,12 @@
 
 Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS** & **Jetpack Compose Android** clients for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) and [DS Bot](https://github.com/Fei-Craft/DS-Bot).
 
+## Screenshots
+
+| Home Screen Icon | DS Bot Team List | Real-time Chat |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" width="240" alt="DS Mobile Home Screen Icon" /> | <img src="docs/screenshots/list.png" width="240" alt="DS Bot Team List" /> | <img src="docs/screenshots/chat.png" width="240" alt="Real-time Chat" /> |
+
 ## Why DS Mobile?
 
 - **Zero third-party cloud**: Run the lightweight WebSocket Relay directly on your own Mac (`127.0.0.1:8787`) and expose it through your own Cloudflare Tunnel (or reverse proxy).
