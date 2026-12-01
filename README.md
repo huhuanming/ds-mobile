@@ -19,7 +19,12 @@ Zero-trust, self-hosted **local Relay** + **native SwiftUI iOS** & **Jetpack Com
   - 100% native SwiftUI (iOS 17+), zero third-party Swift dependencies.
   - Animated official DS Bot vector character pack (23 characters with eye gaze, blinking, breathing, working bounce, and 2×2 group chat avatars).
   - Local disk cache (0ms cold start) + `ds-bot` native incremental sync (`revision` + `liveKey`) + paginated chat loading.
-  - Auto-reconnect (exponential backoff + foreground resume + 20s heartbeat), unread blue dots, local notifications, and iOS `BGAppRefreshTask` silent background polling.
+  - Auto-reconnect (LAN fast-path + Cloudflare Tunnel fallback, exponential backoff, foreground resume, 20s heartbeat), unread blue dots, local notifications, and iOS `BGAppRefreshTask` silent background polling.
+- **Native Android experience**:
+  - 100% native Jetpack Compose & Material 3 (Android 8.0+ / API 26+), with full feature parity alongside iOS.
+  - End-to-end `Noise_IK_25519_ChaChaPoly_SHA256` encryption (`BouncyCastle`) with keys stored in Android Keystore-backed `EncryptedSharedPreferences`.
+  - Built-in CameraX + ZXing QR pairing, the same 23 animated DS Bot vector characters (Canvas-rendered), local disk cache, and real-time `OkHttp` WebSocket streaming.
+  - Auto-reconnect, unread indicators, system notifications, and `WorkManager` background sync.
 
 ---
 
