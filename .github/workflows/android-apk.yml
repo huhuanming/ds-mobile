@@ -34,7 +34,7 @@ jobs:
           java-version: '17'
 
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;36.0.0'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;36.0.0"'
 
       - name: Run unit tests and build APK
         working-directory: android
