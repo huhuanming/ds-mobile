@@ -162,6 +162,8 @@ fun PairingScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+
+        ApkUpdateCard()
     }
 
     if (showScanner) {

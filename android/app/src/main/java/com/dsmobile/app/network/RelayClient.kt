@@ -158,11 +158,10 @@ class RelayClient(
         try {
             val plain = json.encodeToString(msg).toByteArray(Charsets.UTF_8)
             sendEncrypted(activeNoise, cid, plain)
-        } catch (e: Exception) {
+            return deferred.await()
+        } finally {
             pendingRPCs.remove(reqId)
-            throw e
         }
-        return deferred.await()
     }
 
     private fun failAllPending(error: Throwable) {

@@ -14,7 +14,7 @@ A mobile companion for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/d
 - **Complete mobile companion**: Pair via QR code, follow live streaming replies in 1-on-1 and group chats, send photos, videos, and files alongside text messages, and handle approval requests on the go—with 23 animated DS Bot vector characters, unread indicators, and local notifications.
 - **Fast & resilient**: Instant startup from local disk cache, incremental sync (`revision` + `liveKey`), on-demand history pagination, and automatic reconnection with LAN fast-path probing (prefers a reachable local relay before falling back to the remote endpoint).
 - **Native iOS (17+)**: 100% SwiftUI + Apple `CryptoKit` with zero third-party Swift dependencies, Keychain device keys (`WhenUnlockedThisDeviceOnly`), and `BGAppRefreshTask` background refresh.
-- **Native Android (8.0+ / API 26+)**: Jetpack Compose + Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, `WorkManager` background sync, and CameraX + ZXing QR scanning without requiring Google Play Services.
+- **Native Android (8.0+ / API 26+)**: Jetpack Compose + Material 3, Bouncy Castle cryptography, Android Keystore-backed `EncryptedSharedPreferences`, a foreground service for background reply and approval notifications with `WorkManager` as a fallback, and CameraX + ZXing QR scanning without requiring Google Play Services.
 
 ---
 
@@ -95,6 +95,8 @@ In Xcode:
 ### 5. Build & Install the Android App
 
 To try a debug APK without building locally, sign in to GitHub and open a successful [Android APK workflow run](https://github.com/huhuanming/ds-mobile/actions/workflows/android-apk.yml). Download `ds-mobile-android-debug` from **Artifacts**, then extract and install `app-debug.apk`. Downloads are available for 7 days.
+
+For a published APK, open [GitHub Releases](https://github.com/huhuanming/ds-mobile/releases). In the Android app, use **连接 → 检查更新** to check the latest release and open its APK download. The same button is available on the pairing screen.
 
 Requires **JDK 17+** and **Android SDK (API 35)**:
 

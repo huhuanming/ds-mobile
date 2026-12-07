@@ -5,10 +5,10 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,17 +34,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.dsmobile.app.model.DSColors
 import com.dsmobile.app.store.AppViewModel
+import com.dsmobile.app.store.MessageConnectionService
 import com.dsmobile.app.store.NotificationHelper
 import com.dsmobile.app.ui.ApprovalsScreen
 import com.dsmobile.app.ui.ChatScreen
 import com.dsmobile.app.ui.PairingScreen
 import com.dsmobile.app.ui.SettingsScreen
 import com.dsmobile.app.ui.SidebarScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: AppViewModel by viewModels()
+    private val viewModel: AppViewModel get() = (application as DSMobileApplication).viewModel
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -58,6 +65,17 @@ class MainActivity : ComponentActivity() {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         handleDeepLink(intent)
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.state.map { state ->
+                    val host = state.pairedHost
+                    host != null && host.pendingPairingCode == null
+                }.distinctUntilChanged().collect { paired ->
+                    if (paired) MessageConnectionService.start(this@MainActivity)
+                }
+            }
+        }
 
         setContent {
             DSMobileTheme {
@@ -73,7 +91,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.onForeground()
+        viewModel.onActivityResumed()
+    }
+
+    override fun onPause() {
+        viewModel.onActivityPaused()
+        super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onActivityStarted()
+    }
+
+    override fun onStop() {
+        viewModel.onActivityStopped()
+        super.onStop()
     }
 
     private fun handleDeepLink(intent: Intent?) {
@@ -111,12 +144,14 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
 
     val activeConv = state.activeConversation
     if (activeConv != null) {
+        val closeChat = viewModel::closeConversation
+        BackHandler(onBack = closeChat)
         Scaffold { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 ChatScreen(
                     state = state,
                     conversation = activeConv,
-                    onBack = { viewModel.closeConversation() },
+                    onBack = closeChat,
                     onSend = { text, attachments, onFailed -> viewModel.sendMessage(text, attachments, onFailed) },
                     onReportError = { viewModel.reportError(it) },
                     onStop = { viewModel.stopCurrentWork() },

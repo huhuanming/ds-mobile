@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dsmobile.app.DSMobileApplication
 import com.dsmobile.app.crypto.LocalDeviceIdentity
 import com.dsmobile.app.crypto.PairedHostConfig
 import com.dsmobile.app.crypto.SecureKeyStore
@@ -26,6 +27,7 @@ import com.dsmobile.app.network.ConnectionState
 import com.dsmobile.app.network.PairingOffer
 import com.dsmobile.app.network.RelayClient
 import com.dsmobile.app.ui.DSCharacterPack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -35,6 +37,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -89,6 +93,7 @@ data class UiState(
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as DSMobileApplication
     private val keyStore = SecureKeyStore(application)
     private val cache = LocalCacheStore(application)
     private val readPrefs = application.getSharedPreferences("dsmobile_read_state", Context.MODE_PRIVATE)
@@ -96,7 +101,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _state: MutableStateFlow<UiState>
     val state: StateFlow<UiState>
 
-    private var client: RelayClient? = null
+    @Volatile private var client: RelayClient? = null
+    val hasRelayClient: Boolean get() = client != null
+    private var startedActivities = 0
+    private var resumedActivities = 0
+    private var messageServiceRunning = false
     private var refreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var livePollJob: Job? = null
@@ -147,7 +156,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         state = _state.asStateFlow()
 
         if (host != null) {
-            startClient(host)
             BackgroundSyncWorker.schedule(application)
         }
     }
@@ -201,23 +209,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startClient(host)
     }
 
-    fun onForeground() {
+    fun onActivityStarted() {
+        startedActivities++
+        ensureRelayClient()
+        reconcileLivePolling()
+    }
+
+    fun onActivityStopped() {
+        startedActivities--
+        reconcileLivePolling()
+        disconnectIfIdle()
+    }
+
+    fun onMessageServiceStarted() {
+        messageServiceRunning = true
+        ensureRelayClient()
+    }
+
+    fun onMessageServiceStopped() {
+        messageServiceRunning = false
+        disconnectIfIdle()
+    }
+
+    private fun ensureRelayClient() {
+        val host = _state.value.pairedHost ?: return
+        if (client == null) startClient(host)
+    }
+
+    private fun disconnectIfIdle() {
+        if (startedActivities > 0 || messageServiceRunning) return
+        disconnectRelay()
+        _state.update { it.copy(connectionState = ConnectionState.Disconnected, isSyncing = false) }
+    }
+
+    private fun disconnectRelay() {
+        reconnectJob?.cancel()
+        refreshJob?.cancel()
+        val previous = client
+        client = null
+        previous?.disconnect()
+    }
+
+    fun onActivityPaused() {
+        resumedActivities--
+    }
+
+    fun onActivityResumed() {
+        resumedActivities++
         val s = _state.value
         if (s.pairedHost == null) return
-        if (!s.isConnected) {
-            reconnect()
-        } else {
-            _state.update { it.copy(isSyncing = true) }
-            viewModelScope.launch {
-                val ok = kotlinx.coroutines.withTimeoutOrNull(6000L) {
-                    runCatching {
-                        refreshState(forceFull = true)
+        when (s.connectionState) {
+            ConnectionState.Disconnected, is ConnectionState.Failed -> reconnect()
+            ConnectionState.Connecting, ConnectionState.Handshaking -> Unit
+            is ConnectionState.Connected -> viewModelScope.launch {
+                _state.update { it.copy(isSyncing = true) }
+                val activeClient = client
+                try {
+                    val ok = withTimeoutOrNull(6000L) {
+                        if (!refreshState(forceFull = true)) return@withTimeoutOrNull false
                         _state.value.activeConversation?.let { loadMessages(it, silent = true) }
                         true
-                    }.getOrDefault(false)
-                } ?: false
-                _state.update { it.copy(isSyncing = false) }
-                if (!ok) reconnect()
+                    } == true
+                    if (!ok && client === activeClient) reconnect()
+                } finally {
+                    _state.update { it.copy(isSyncing = false) }
+                }
             }
         }
     }
@@ -235,11 +291,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unpair() {
-        reconnectJob?.cancel()
-        refreshJob?.cancel()
-        client?.disconnect()
-        client = null
         keyStore.clearPairedHost()
+        disconnectRelay()
+        MessageConnectionService.stop(app)
+        BackgroundSyncWorker.cancel(app)
+        closeConversation()
         cache.clearAll()
         lastRevision = null
         lastLiveKey = null
@@ -301,6 +357,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startClient(host: PairedHostConfig) {
+        reconnectJob?.cancel()
         val prev = client
         var created: RelayClient? = null
         val newClient = RelayClient(
@@ -329,12 +386,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         created = newClient
         client = newClient
+        _state.update { it.copy(connectionState = ConnectionState.Connecting) }
         prev?.disconnect()
         viewModelScope.launch {
             val (chosenURL, isLAN) = resolveFastestURL(host)
-            if (client !== created) return@launch
-            _state.update { it.copy(activeTransportLabel = if (isLAN) "局域网直连 (LAN)" else "公网隧道 (Cloudflare)") }
-            newClient.connect(chosenURL)
+            app.relayAccess.withLock {
+                if (client !== newClient) return@withLock
+                _state.update { it.copy(activeTransportLabel = if (isLAN) "局域网直连 (LAN)" else "公网隧道 (Cloudflare)") }
+                newClient.connect(chosenURL)
+            }
         }
     }
 
@@ -345,7 +405,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 reconnectJob?.cancel()
                 reconnectAttempts = 0
                 _state.update { it.copy(bannerError = null) }
-                viewModelScope.launch { refreshState(forceFull = true) }
+                viewModelScope.launch {
+                    refreshState(forceFull = true)
+                    if (startedActivities > 0) {
+                        _state.value.activeConversation?.let { loadMessages(it, silent = true) }
+                    }
+                }
             }
             is ConnectionState.Failed -> {
                 _state.update { it.copy(bannerError = if (reconnectAttempts >= 3) cs.message else null) }
@@ -438,7 +503,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val sender = obj?.get("name")?.jsonPrimitive?.content ?: "DS Bot"
                 val text = obj?.get("text")?.jsonPrimitive?.content ?: "收到新消息"
                 val targetId = obj?.get("botId")?.jsonPrimitive?.content ?: obj?.get("roomId")?.jsonPrimitive?.content
-                if (targetId == null || targetId != _state.value.activeConversation?.id) {
+                if (resumedActivities == 0 || targetId == null || targetId != _state.value.activeConversation?.id) {
                     NotificationHelper.notify(getApplication(), sender.hashCode(), sender, text)
                 }
                 scheduleRefresh(includeActiveChat = targetId != null && targetId == _state.value.activeConversation?.id)
@@ -461,9 +526,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refreshState(forceFull) }
     }
 
-    suspend fun refreshState(forceFull: Boolean = false) {
-        val activeClient = client ?: return
-        if (!_state.value.isConnected) return
+    suspend fun refreshState(forceFull: Boolean = false): Boolean {
+        val activeClient = client ?: return false
+        if (!_state.value.isConnected) return false
         val payload = buildJsonObject {
             put("avatars", JsonPrimitive("ref"))
             if (!forceFull) {
@@ -473,11 +538,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         try {
             val res = activeClient.callBot("state", payload).jsonObject
-            if (res["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                res["value"]?.jsonObject?.let { parseState(it) }
-            }
+            if (client !== activeClient || res["ok"]?.jsonPrimitive?.booleanOrNull != true) return false
+            val value = res["value"] as? JsonObject ?: return false
+            parseState(value)
+            return true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _state.update { it.copy(bannerError = e.message) }
+            if (client === activeClient) _state.update { it.copy(bannerError = e.message) }
+            return false
         }
     }
 
@@ -519,7 +588,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun reconcileLivePolling() {
         val conv = _state.value.activeConversation
-        if (conv == null || !_state.value.isConnected || (!isConversationWorking(conv) && !_state.value.isSending)) {
+        if (startedActivities == 0 || conv == null || !_state.value.isConnected || (!isConversationWorking(conv) && !_state.value.isSending)) {
             livePollJob?.cancel()
             livePollJob = null
             return

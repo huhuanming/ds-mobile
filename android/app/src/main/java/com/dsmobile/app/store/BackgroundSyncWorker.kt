@@ -8,10 +8,13 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.dsmobile.app.DSMobileApplication
 import com.dsmobile.app.crypto.SecureKeyStore
 import com.dsmobile.app.network.ConnectionState
 import com.dsmobile.app.network.RelayClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -43,11 +46,24 @@ class BackgroundSyncWorker(
                 req,
             )
         }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        }
     }
 
     override suspend fun doWork(): Result {
+        val app = applicationContext as DSMobileApplication
+        return app.relayAccess.withLock {
+            // The relay allows one socket per device. Yield to the live connection.
+            if (app.hasRelayClient) Result.success() else sync(app)
+        }
+    }
+
+    private suspend fun sync(app: DSMobileApplication): Result {
         val keyStore = SecureKeyStore(applicationContext)
         val host = keyStore.loadPairedHost() ?: return Result.success()
+        if (host.pendingPairingCode != null) return Result.success()
         val identity = keyStore.loadOrCreateIdentity()
         val cache = LocalCacheStore(applicationContext)
         val cached = cache.loadTeam(host.hostDeviceId)
@@ -77,7 +93,9 @@ class BackgroundSyncWorker(
                 cached?.revision?.let { put("since", JsonPrimitive(it)) }
                 cached?.liveKey?.let { put("live", JsonPrimitive(it)) }
             }
-            val res = runCatching { client.callBot("state", payload).jsonObject }.getOrNull() ?: return Result.retry()
+            val res = withTimeoutOrNull(12_000L) { client.callBot("state", payload).jsonObject }
+                ?: return Result.retry()
+            if (app.hasRelayClient) return Result.success()
             if (res["ok"]?.jsonPrimitive?.booleanOrNull != true) return Result.success()
             val value = res["value"]?.jsonObject ?: return Result.success()
 
@@ -102,6 +120,10 @@ class BackgroundSyncWorker(
                 NotificationHelper.notify(applicationContext, 1002, "DS Bot 有新消息", "$names 发来了新回复")
             }
             return Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return Result.retry()
         } finally {
             client.disconnect()
         }
