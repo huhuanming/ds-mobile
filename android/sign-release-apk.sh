@@ -13,7 +13,6 @@ keystore=$1
 unsigned_apk=$2
 output_apk=$3
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
-expected_signer=362df2c192c256d0beca38686dff4ef2a282acae5b33b8e4812322198b06abf9
 
 temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/ds-mobile-apk.XXXXXXXX")
 aligned_apk="$temp_dir/aligned.apk"
@@ -32,19 +31,5 @@ trap cleanup EXIT
     --v4-signing-enabled false \
     --out "$signed_apk" "$aligned_apk"
 
-signature_info=$("$build_tools/apksigner" verify --print-certs "$signed_apk")
-signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signature_info")
-if [[ "$signer" != "$expected_signer" ]]; then
-    printf 'Expected the DS Mobile release signer, got %s\n' "$signer" >&2
-    exit 1
-fi
-
-manifest=$("$build_tools/aapt2" dump badging "$signed_apk")
-if grep -q '^application-debuggable$' <<< "$manifest"; then
-    printf 'Refusing to ship a debuggable APK as a release build\n' >&2
-    exit 1
-fi
-
-"$build_tools/zipalign" -c -P 16 4 "$signed_apk"
+bash "$(dirname "$0")/verify-release-apk.sh" "$signed_apk"
 mv -- "$signed_apk" "$output_apk"
-printf 'Verified release signing certificate SHA-256 %s\n' "$signer"

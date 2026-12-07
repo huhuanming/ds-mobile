@@ -100,6 +100,8 @@ For a published APK, open [GitHub Releases](https://github.com/huhuanming/ds-mob
 
 Starting with Android 1.0.2, release builds use a consistent signing certificate. Installing over a previous release build preserves the pairing and local data. Moving from the v1.0.0 or v1.0.1 debug APK to the first signed release requires a one-time reinstall and pairing.
 
+To publish a new Android version, raise `versionName` and `versionCode` in `android/app/build.gradle.kts`, push the commit to `main`, then push the matching tag (for example, `git push origin v1.0.3` after creating it). GitHub Actions builds the tagged commit, signs it with the release key, and publishes the APK as the Latest GitHub Release. A regular build on `main` still produces a downloadable artifact.
+
 Requires **JDK 17+** and **Android SDK (API 35)**:
 
 ```bash
