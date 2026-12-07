@@ -29,6 +29,7 @@ trap cleanup EXIT
 "$build_tools/zipalign" -P 16 4 "$unsigned_apk" "$aligned_apk"
 "$build_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias ds-mobile \
     --ks-pass env:ANDROID_SIGNING_PASSWORD --key-pass env:ANDROID_SIGNING_PASSWORD \
+    --v4-signing-enabled false \
     --out "$signed_apk" "$aligned_apk"
 
 signature_info=$("$build_tools/apksigner" verify --print-certs "$signed_apk")
