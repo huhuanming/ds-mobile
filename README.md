@@ -94,9 +94,11 @@ In Xcode:
 
 ### 5. Build & Install the Android App
 
-To try a debug APK without building locally, sign in to GitHub and open a successful [Android APK workflow run](https://github.com/huhuanming/ds-mobile/actions/workflows/android-apk.yml). Download `ds-mobile-android-debug` from **Artifacts**, then extract and install `app-debug.apk`. Downloads are available for 7 days.
+The [Android APK workflow](https://github.com/huhuanming/ds-mobile/actions/workflows/android-apk.yml) builds a signed release APK on `main` and debug APKs for pull requests. Open a successful `main` run to download `ds-mobile-android-release` from **Artifacts**. Downloads are available for 7 days.
 
 For a published APK, open [GitHub Releases](https://github.com/huhuanming/ds-mobile/releases). In the Android app, use **连接 → 检查更新** to check the latest release and open its APK download. The same button is available on the pairing screen.
+
+Starting with Android 1.0.2, release builds use a consistent signing certificate. Installing over a previous release build preserves the pairing and local data. Moving from the v1.0.0 or v1.0.1 debug APK to the first signed release requires a one-time reinstall and pairing.
 
 Requires **JDK 17+** and **Android SDK (API 35)**:
 
