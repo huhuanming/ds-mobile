@@ -94,6 +94,8 @@ In Xcode:
 
 ### 5. Build & Install the Android App
 
+To try a debug APK without building locally, sign in to GitHub and open a successful [Android APK workflow run](https://github.com/huhuanming/ds-mobile/actions/workflows/android-apk.yml). Download `ds-mobile-android-debug` from **Artifacts**, then extract and install `app-debug.apk`. Downloads are available for 7 days.
+
 Requires **JDK 17+** and **Android SDK (API 35)**:
 
 ```bash
