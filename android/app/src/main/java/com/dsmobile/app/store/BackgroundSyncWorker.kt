@@ -91,6 +91,10 @@ class BackgroundSyncWorker(
         try {
             val ok = withTimeoutOrNull(12_000L) { connectedDeferred.await() } ?: false
             if (!ok) return Result.retry()
+            if (app.relayNotices.sync(client, host.hostDeviceId, { !app.hasRelayClient }) { true }) {
+                return Result.success()
+            }
+            if (app.hasRelayClient) return Result.success()
 
             val payload = buildJsonObject {
                 put("avatars", JsonPrimitive("ref"))

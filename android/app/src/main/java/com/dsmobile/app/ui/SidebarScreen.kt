@@ -97,7 +97,7 @@ fun SidebarScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        val busyConn = state.isSyncing || state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
+                        val busyConn = state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
                         if (busyConn) {
                             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
                             Text(
@@ -139,7 +139,7 @@ fun SidebarScreen(
                 )
             }
 
-            val busyConnNow = state.isSyncing || state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
+            val busyConnNow = state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
             val bannerError = state.bannerError ?: state.teamSyncError
             if (bannerError != null && !busyConnNow) {
                 item {

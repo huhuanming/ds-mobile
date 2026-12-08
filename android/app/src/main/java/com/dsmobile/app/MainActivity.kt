@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -139,7 +140,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
 
     if (state.pairedHost == null) {
         Scaffold { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 PairingScreen(onPair = { uri, relay -> viewModel.pair(uri, relay) })
             }
         }
@@ -151,7 +152,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
         val closeChat = viewModel::closeConversation
         BackHandler(onBack = closeChat)
         Scaffold { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 ChatScreen(
                     state = state,
                     conversation = activeConv,
@@ -202,7 +203,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when (selectedTab) {
                 0 -> SidebarScreen(
                     state = state,

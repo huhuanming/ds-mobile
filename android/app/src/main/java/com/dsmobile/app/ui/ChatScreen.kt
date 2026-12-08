@@ -212,7 +212,6 @@ fun ChatScreen(
 
         // Reconnecting / syncing banner
         val reconnectBanner = when {
-            state.isSyncing -> "正在同步最新消息..."
             state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting -> "正在重连 Relay..."
             state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking -> "Noise_IK 加密握手中..."
             state.connectionState is com.dsmobile.app.network.ConnectionState.Failed -> "连接已断开，正在自动重连..."

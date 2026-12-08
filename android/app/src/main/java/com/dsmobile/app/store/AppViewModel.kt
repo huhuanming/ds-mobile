@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -74,7 +73,7 @@ data class UiState(
     val isLoadingEarlier: Boolean = false,
     val hasMoreMessages: Boolean = false,
     val isSending: Boolean = false,
-    val isSyncing: Boolean = false,
+    val backgroundConnectionActive: Boolean = false,
     val activeTransportLabel: String = "公网隧道",
     val bannerError: String? = null,
     val teamSyncError: String? = null,
@@ -112,7 +111,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val hasRelayClient: Boolean get() = client != null
     private var startedActivities = 0
     private var resumedActivities = 0
-    private var messageServiceRunning = false
+    private var resumeSyncJob: Job? = null
+    private var noticeSyncJob: Job? = null
     private var refreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var livePollJob: Job? = null
@@ -232,18 +232,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onActivityStopped() {
         startedActivities--
+        if (startedActivities == 0) resumeSyncJob?.cancel()
         reconcileLivePolling()
         disconnectIfIdle()
     }
 
     fun onMessageServiceStarted() {
-        messageServiceRunning = true
+        _state.update { it.copy(backgroundConnectionActive = true) }
         ensureRelayClient()
     }
 
     fun onMessageServiceStopped() {
-        messageServiceRunning = false
+        _state.update { it.copy(backgroundConnectionActive = false) }
         disconnectIfIdle()
+    }
+
+    fun onServiceNetworkAvailable() {
+        viewModelScope.launch {
+            val current = _state.value
+            if (!current.backgroundConnectionActive) return@launch
+            when (current.connectionState) {
+                ConnectionState.Disconnected, is ConnectionState.Failed -> reconnect()
+                else -> Unit
+            }
+        }
     }
 
     private fun ensureRelayClient() {
@@ -252,14 +264,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun disconnectIfIdle() {
-        if (startedActivities > 0 || messageServiceRunning) return
+        if (startedActivities > 0 || _state.value.backgroundConnectionActive) return
         disconnectRelay()
-        _state.update { it.copy(connectionState = ConnectionState.Disconnected, isSyncing = false) }
+        _state.update { it.copy(connectionState = ConnectionState.Disconnected) }
     }
 
     private fun disconnectRelay() {
         reconnectJob?.cancel()
         refreshJob?.cancel()
+        resumeSyncJob?.cancel()
+        noticeSyncJob?.cancel()
         val previous = client
         client = null
         previous?.disconnect()
@@ -276,18 +290,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (s.connectionState) {
             ConnectionState.Disconnected, is ConnectionState.Failed -> reconnect()
             ConnectionState.Connecting, ConnectionState.Handshaking -> Unit
-            is ConnectionState.Connected -> viewModelScope.launch {
-                _state.update { it.copy(isSyncing = true) }
-                val activeClient = client
-                try {
-                    val ok = withTimeoutOrNull(6000L) {
-                        if (!refreshState(forceFull = true)) return@withTimeoutOrNull false
+            is ConnectionState.Connected -> {
+                syncMissedNotices()
+                if (resumeSyncJob?.isActive == true) return
+                resumeSyncJob = viewModelScope.launch {
+                    val active = client
+                    refreshState()
+                    if (client === active) {
                         _state.value.activeConversation?.let { loadMessages(it, silent = true) }
-                        true
-                    } == true
-                    if (!ok && client === activeClient) reconnect()
-                } finally {
-                    _state.update { it.copy(isSyncing = false) }
+                    }
                 }
             }
         }
@@ -376,6 +387,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startClient(host: PairedHostConfig) {
         reconnectJob?.cancel()
+        resumeSyncJob?.cancel()
+        noticeSyncJob?.cancel()
         val prev = client
         var created: RelayClient? = null
         val newClient = RelayClient(
@@ -430,6 +443,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 reconnectJob?.cancel()
                 reconnectAttempts = 0
                 _state.update { it.copy(bannerError = null) }
+                syncMissedNotices()
                 viewModelScope.launch {
                     refreshState(forceFull = true)
                     if (startedActivities > 0) {
@@ -525,16 +539,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             "revision", "live", "state" -> scheduleRefresh(includeActiveChat = _state.value.activeConversation != null)
             "notice" -> {
-                val sender = obj?.get("name")?.primitiveOrNull?.contentOrNull ?: "DS Bot"
-                val text = obj?.get("text")?.primitiveOrNull?.contentOrNull ?: "收到新消息"
-                val targetId = obj?.get("botId")?.primitiveOrNull?.contentOrNull ?: obj?.get("roomId")?.primitiveOrNull?.contentOrNull
-                if (resumedActivities == 0 || targetId == null || targetId != _state.value.activeConversation?.id) {
-                    NotificationHelper.notify(getApplication(), sender.hashCode(), sender, text)
+                val notice = obj?.let(RelayNotice::parse) ?: return
+                _state.value.pairedHost?.hostDeviceId?.let { hostId ->
+                    app.relayNotices.handleLive(hostId, notice, ::shouldNotify)
                 }
-                scheduleRefresh(includeActiveChat = targetId != null && targetId == _state.value.activeConversation?.id)
+                scheduleRefresh(includeActiveChat = notice.isFor(_state.value.activeConversation))
             }
         }
     }
+
+    private fun syncMissedNotices() {
+        val activeClient = client ?: return
+        val hostId = _state.value.pairedHost?.hostDeviceId ?: return
+        if (noticeSyncJob?.isActive == true) return
+        noticeSyncJob = viewModelScope.launch {
+            app.relayNotices.sync(activeClient, hostId, { client === activeClient }, ::shouldNotify)
+        }
+    }
+
+    private fun shouldNotify(notice: RelayNotice): Boolean =
+        notice.needsAttention || resumedActivities == 0 || !notice.isFor(_state.value.activeConversation)
 
     private fun scheduleRefresh(includeActiveChat: Boolean, forceFullState: Boolean = false) {
         refreshJob?.cancel()

@@ -37,6 +37,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed class ConnectionState {
@@ -65,7 +66,7 @@ internal class RelayClient(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var noise: NoiseIKInitiator? = null
     @Volatile private var connectionId: String? = null
-    @Volatile private var isRunning = false
+    private val running = AtomicBoolean(false)
 
     private val incomingCodec = SecureFragmentCodec()
     private val outgoingCodec = SecureFragmentCodec()
@@ -73,17 +74,18 @@ internal class RelayClient(
     @Volatile private var recvLastCounter = -1
     private val sendLock = Any()
     private val pendingRPCs = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
-    private var pingJob: Job? = null
+    @Volatile private var pingJob: Job? = null
+    @Volatile private var handshakeDeadline: Job? = null
 
     fun connect(resolvedURL: String? = null) {
         disconnect()
-        isRunning = true
+        running.set(true)
         onStateChange(ConnectionState.Connecting)
 
         val request = try {
             Request.Builder().url(resolvedURL ?: host.serverURL).build()
         } catch (e: Exception) {
-            isRunning = false
+            running.set(false)
             diagnostics.record("relay.invalid_url", e)
             onStateChange(ConnectionState.Failed("无效的 Relay 地址"))
             return
@@ -91,11 +93,12 @@ internal class RelayClient(
 
         ws = okHttp.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!running.get()) return
                 diagnostics.record("relay.websocket_open")
                 sendHello(webSocket)
                 pingJob?.cancel()
                 pingJob = scope.launch {
-                    while (isActive && isRunning) {
+                    while (isActive && running.get()) {
                         delay(20_000)
                         sendControl(webSocket, "ping", buildJsonObject {
                             put("ts", JsonPrimitive(System.currentTimeMillis()))
@@ -105,41 +108,60 @@ internal class RelayClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!running.get()) return
                 try {
                     val frame = json.decodeFromString<ControlFrame>(text)
                     handleControlFrame(webSocket, frame)
                 } catch (e: Exception) {
-                    if (isRunning) {
+                    if (finish(ConnectionState.Failed("Relay 协议解析失败"), IOException("Relay 协议解析失败", e))) {
                         diagnostics.record("relay.protocol_failed", e)
-                        failAllPending(IOException("Relay 协议解析失败"))
-                        onStateChange(ConnectionState.Failed("Relay 协议解析失败"))
+                        webSocket.cancel()
                     }
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (isRunning) {
+                if (finish(ConnectionState.Failed("Relay 连接中断"), t)) {
                     diagnostics.record("relay.websocket_failed", t, response?.code)
-                    failAllPending(t)
-                    onStateChange(ConnectionState.Failed("Relay 连接中断"))
                 }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (isRunning) {
+                if (finish(ConnectionState.Disconnected, IOException("连接已关闭"))) {
                     diagnostics.record("relay.websocket_closed", metric = code)
-                    failAllPending(Exception("连接已关闭"))
-                    onStateChange(ConnectionState.Disconnected)
                 }
             }
         })
+        handshakeDeadline = scope.launch {
+            delay(25_000L)
+            val error = IOException("Relay 建连超时")
+            if (noise?.isComplete != true && finish(ConnectionState.Failed("Relay 建连超时"), error)) {
+                diagnostics.record("relay.handshake_timeout")
+                ws?.cancel()
+            }
+        }
+    }
+
+    private fun finish(state: ConnectionState, error: Throwable): Boolean {
+        if (!running.compareAndSet(true, false)) return false
+        pingJob?.cancel()
+        handshakeDeadline?.cancel()
+        failAllPending(error)
+        onStateChange(state)
+        return true
     }
 
     fun disconnect() {
-        isRunning = false
+        running.set(false)
         pingJob?.cancel()
         pingJob = null
-        ws?.close(1000, "disconnect")
+        handshakeDeadline?.cancel()
+        handshakeDeadline = null
+        ws?.cancel()
         ws = null
         noise?.destroy()
         noise = null
@@ -174,6 +196,7 @@ internal class RelayClient(
             val plain = json.encodeToString(msg).toByteArray(Charsets.UTF_8)
             sendEncrypted(activeNoise, cid, plain)
             val result = when (endpoint) {
+                "notices" -> withTimeoutOrNull(12_000L) { deferred.await() } ?: throw IOException("通知同步超时")
                 "state", "chat", "room-chat", "agent-chat" ->
                     withTimeoutOrNull(30_000L) { deferred.await() } ?: throw IOException("请求超时")
                 else -> deferred.await()
@@ -284,8 +307,9 @@ internal class RelayClient(
                 val code = p["code"]?.jsonPrimitive?.content ?: "ERROR"
                 val msg = p["message"]?.jsonPrimitive?.content ?: code
                 diagnostics.record(if (frame.type == "connect.rejected") "relay.connect_rejected" else "relay.error")
-                onStateChange(ConnectionState.Failed("$code: $msg"))
-                socket.close(1000, code)
+                if (finish(ConnectionState.Failed("$code: $msg"), IOException("Relay 拒绝连接"))) {
+                    socket.close(1000, null)
+                }
             }
 
             "secure.handshake" -> {
@@ -299,6 +323,7 @@ internal class RelayClient(
                 }.getOrNull()
                 val resolvedName = hostHello?.get("name")?.jsonPrimitive?.content ?: host.hostName
                 host = host.copy(hostName = resolvedName, pendingPairingCode = null)
+                handshakeDeadline?.cancel()
                 diagnostics.record("relay.noise_connected")
                 onPairingCompleted(resolvedName)
                 onStateChange(ConnectionState.Connected(resolvedName))

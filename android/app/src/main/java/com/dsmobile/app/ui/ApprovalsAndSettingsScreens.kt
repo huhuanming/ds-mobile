@@ -1,6 +1,10 @@
 package com.dsmobile.app.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -108,6 +113,7 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    val context = LocalContext.current
     var editingRelay by remember(state.pairedHost?.serverURL) { mutableStateOf(state.pairedHost?.serverURL.orEmpty()) }
     var editingLanRelay by remember(state.pairedHost?.lanServerURL) { mutableStateOf(state.pairedHost?.lanServerURL.orEmpty()) }
     var showUnpairDialog by remember { mutableStateOf(false) }
@@ -135,6 +141,21 @@ fun SettingsScreen(
                     KeyValueRow("当前通道", state.activeTransportLabel)
                     KeyValueRow("加密协议", "Noise_IK_25519_ChaChaPoly_SHA256")
                     KeyValueRow("当前状态", statusLabel)
+                    KeyValueRow("后台接收", if (state.backgroundConnectionActive) "已启用" else "未运行")
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, "请在系统设置中打开 DS Mobile 的应用信息", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("系统通知与电池设置") }
                     Button(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) { Text("立即重连") }
                     ExportDiagnosticsButton()
                 }
