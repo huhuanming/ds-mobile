@@ -13,14 +13,20 @@ import java.util.concurrent.TimeUnit
 internal sealed interface ApkUpdateResult {
     data object UpToDate : ApkUpdateResult
     data object NoApk : ApkUpdateResult
-    data class Available(val version: String, val downloadUrl: String) : ApkUpdateResult
+    data class Available(
+        val version: String,
+        val downloadUrl: String,
+        val size: Long,
+        val sha256: String,
+    ) : ApkUpdateResult
 }
 
 internal object GitHubApkUpdates {
     private const val REPOSITORY = "huhuanming/ds-mobile"
     private const val DOWNLOAD_PATH = "https://github.com/$REPOSITORY/releases/download"
     private val versionPattern = Regex("""v?(\d+)\.(\d+)\.(\d+)""")
-    private val apkNamePattern = Regex("""[A-Za-z0-9._-]+\.apk""", RegexOption.IGNORE_CASE)
+    private const val MAX_APK_BYTES = 256L * 1024 * 1024
+    private val releaseDigestPattern = Regex("sha256:([0-9a-fA-F]{64})")
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
         .callTimeout(12, TimeUnit.SECONDS)
@@ -44,16 +50,16 @@ internal object GitHubApkUpdates {
         val latest = parseVersion(release.tag)
         if (latest <= parseVersion(installedVersion)) return ApkUpdateResult.UpToDate
 
-        val apks = release.assets.filter { asset ->
-            asset.state == "uploaded" &&
-                asset.size > 0 &&
-                apkNamePattern.matches(asset.name) &&
-                asset.url == "$DOWNLOAD_PATH/${release.tag}/${asset.name}"
-        }
-        val apk = apks.firstOrNull { it.name == "ds-mobile-android-${release.tag}.apk" }
-            ?: apks.singleOrNull()
+        val name = "ds-mobile-android-${release.tag}.apk"
+        val apk = release.assets.singleOrNull { asset ->
+            asset.name == name &&
+                asset.state == "uploaded" &&
+                asset.size in 1..MAX_APK_BYTES &&
+                asset.url == "$DOWNLOAD_PATH/${release.tag}/$name"
+        } ?: return ApkUpdateResult.NoApk
+        val digest = apk.digest?.let { releaseDigestPattern.matchEntire(it)?.groupValues?.get(1) }
             ?: return ApkUpdateResult.NoApk
-        return ApkUpdateResult.Available(release.tag.removePrefix("v"), apk.url)
+        return ApkUpdateResult.Available(release.tag.removePrefix("v"), apk.url, apk.size, digest.lowercase())
     }
 
     private fun parseVersion(version: String): Version {
@@ -78,6 +84,7 @@ internal object GitHubApkUpdates {
         val name: String,
         val state: String,
         val size: Long,
+        val digest: String? = null,
         @SerialName("browser_download_url") val url: String,
     )
 }

@@ -41,6 +41,7 @@ import com.dsmobile.app.model.DSColors
 import com.dsmobile.app.store.AppViewModel
 import com.dsmobile.app.store.MessageConnectionService
 import com.dsmobile.app.store.NotificationHelper
+import com.dsmobile.app.ui.ApkUpdatePrompt
 import com.dsmobile.app.ui.ApprovalsScreen
 import com.dsmobile.app.ui.ChatScreen
 import com.dsmobile.app.ui.PairingScreen
@@ -51,7 +52,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: AppViewModel get() = (application as DSMobileApplication).viewModel
+    private val app get() = application as DSMobileApplication
+    private val viewModel: AppViewModel get() = app.viewModel
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -80,6 +82,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             DSMobileTheme {
                 DSMobileRoot(viewModel)
+                ApkUpdatePrompt(app.apkUpdater)
             }
         }
     }
@@ -92,6 +95,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onActivityResumed()
+        app.apkUpdater.check(automatic = true)
     }
 
     override fun onPause() {

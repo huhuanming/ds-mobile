@@ -3,6 +3,7 @@ package com.dsmobile.app
 import android.app.Application
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import com.dsmobile.app.store.ApkUpdater
 import com.dsmobile.app.store.AppViewModel
 import kotlinx.coroutines.sync.Mutex
 
@@ -15,6 +16,7 @@ class DSMobileApplication : Application() {
         )[AppViewModel::class]
     }
 
+    internal val apkUpdater by lazy { ApkUpdater(this) }
     val viewModel: AppViewModel get() = session.value
     val hasRelayClient: Boolean get() = session.isInitialized() && session.value.hasRelayClient
     val relayAccess = Mutex()

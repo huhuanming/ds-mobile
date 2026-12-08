@@ -12,8 +12,8 @@ android {
         applicationId = "com.dsmobile.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -76,12 +76,12 @@ dependencies {
     // Background periodic sync
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
-    // QR Code scanning (CameraX + ZXing pure-Java decoder, zero Google Play Services dependency)
+    // CameraX and the bundled ML Kit model, available on first launch and offline.
     implementation("androidx.camera:camera-core:1.4.1")
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     testImplementation("junit:junit:4.13.2")
 }
