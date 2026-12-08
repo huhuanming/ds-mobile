@@ -22,10 +22,14 @@ import com.dsmobile.app.model.MessageAttachmentSummary
 import com.dsmobile.app.model.PendingAttachment
 import com.dsmobile.app.model.PendingAttachmentKind
 import com.dsmobile.app.model.RoomItem
-import com.dsmobile.app.model.ToolStepItem
 import com.dsmobile.app.network.ConnectionState
 import com.dsmobile.app.network.PairingOffer
 import com.dsmobile.app.network.RelayClient
+import com.dsmobile.app.network.arrayOrNull
+import com.dsmobile.app.network.objectOrNull
+import com.dsmobile.app.network.primitiveOrNull
+import com.dsmobile.app.network.requireBotValue
+import com.dsmobile.app.network.requireObject
 import com.dsmobile.app.ui.DSCharacterPack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,17 +43,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 import kotlin.math.min
 import kotlin.math.pow
@@ -74,6 +77,9 @@ data class UiState(
     val isSyncing: Boolean = false,
     val activeTransportLabel: String = "公网隧道",
     val bannerError: String? = null,
+    val teamSyncError: String? = null,
+    val chatLoadError: String? = null,
+    val earlierLoadFailed: Boolean = false,
     val botDetails: Map<String, BotRuntimeDetail> = emptyMap(),
     val lastReadAt: Map<String, Double> = emptyMap(),
     val flatLayout: Boolean = false,
@@ -94,6 +100,7 @@ data class UiState(
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as DSMobileApplication
+    private val diagnostics = DiagnosticLog.get(application)
     private val keyStore = SecureKeyStore(application)
     private val cache = LocalCacheStore(application)
     private val readPrefs = application.getSharedPreferences("dsmobile_read_state", Context.MODE_PRIVATE)
@@ -113,9 +120,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRevision: Int? = null
     private var lastLiveKey: String? = null
     private var activeCursor: JsonElement? = null
+    private var conversationGeneration = 0
     private val fetchingAvatars = mutableSetOf<String>()
 
     init {
+        diagnostics.record("app.started")
         DSCharacterPack.ensureLoaded(application)
         val identity = keyStore.loadOrCreateIdentity()
         val host = keyStore.loadPairedHost()
@@ -161,7 +170,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pair(rawURI: String, customServerOverride: String? = null) {
-        val offer = PairingOffer.parse(rawURI)
+        val offer = try {
+            PairingOffer.parse(rawURI)
+        } catch (failure: Exception) {
+            diagnostics.record("pairing.invalid_offer", failure)
+            throw failure
+        }
         val serverRaw = customServerOverride?.trim().takeIf { !it.isNullOrEmpty() } ?: offer.serverURL
         val config = PairedHostConfig(
             serverURL = normalizeServerURL(serverRaw),
@@ -171,6 +185,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pendingPairingCode = offer.pairingCode,
         )
         keyStore.savePairedHost(config)
+        diagnostics.record("pairing.started")
         lastRevision = null
         lastLiveKey = null
         _state.update { it.copy(pairedHost = config, bannerError = null) }
@@ -311,6 +326,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 avatars = emptyMap(),
                 activeConversation = null,
                 bannerError = null,
+                teamSyncError = null,
+                chatLoadError = null,
+                earlierLoadFailed = false,
             )
         }
     }
@@ -363,6 +381,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val newClient = RelayClient(
             identity = _state.value.identity,
             host = host,
+            diagnostics = diagnostics,
             onStateChange = { newState ->
                 viewModelScope.launch {
                     if (client !== created) return@launch
@@ -393,13 +412,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             app.relayAccess.withLock {
                 if (client !== newClient) return@withLock
                 _state.update { it.copy(activeTransportLabel = if (isLAN) "局域网直连 (LAN)" else "公网隧道 (Cloudflare)") }
+                diagnostics.record(if (isLAN) "connection.lan" else "connection.public_relay")
                 newClient.connect(chosenURL)
             }
         }
     }
 
     private fun handleConnectionState(cs: ConnectionState) {
-        _state.update { it.copy(connectionState = cs) }
+        _state.update {
+            it.copy(
+                connectionState = cs,
+                isLoadingEarlier = it.isLoadingEarlier && cs is ConnectionState.Connected,
+            )
+        }
         when (cs) {
             is ConnectionState.Connected -> {
                 reconnectJob?.cancel()
@@ -444,17 +469,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (name) {
             "stream" -> {
                 val conv = _state.value.activeConversation ?: return
-                val botId = obj?.get("botId")?.jsonPrimitive?.content
-                val sessionId = obj?.get("sessionId")?.jsonPrimitive?.content
+                val botId = obj?.get("botId")?.primitiveOrNull?.contentOrNull
+                val sessionId = obj?.get("sessionId")?.primitiveOrNull?.contentOrNull
                 if (botId != conv.id && sessionId != conv.sessionId) return
-                val phase = obj?.get("phase")?.jsonPrimitive?.content
+                val phase = obj?.get("phase")?.primitiveOrNull?.contentOrNull
                 if (phase == "start") {
                     _state.update { it.copy(streamingText = "", isStreaming = true) }
                 } else if (phase == "end") {
                     _state.update { it.copy(streamingText = "", isStreaming = false) }
                     scheduleRefresh(includeActiveChat = true)
                 } else {
-                    val delta = obj?.get("text")?.jsonPrimitive?.content.orEmpty()
+                    val delta = obj?.get("text")?.primitiveOrNull?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
                         _state.update { it.copy(isStreaming = true, streamingText = it.streamingText + delta) }
                     }
@@ -462,11 +487,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             "message" -> {
                 val conv = _state.value.activeConversation
-                val botId = obj?.get("botId")?.jsonPrimitive?.content
-                val sessionId = obj?.get("sessionId")?.jsonPrimitive?.content
+                val botId = obj?.get("botId")?.primitiveOrNull?.contentOrNull
+                val sessionId = obj?.get("sessionId")?.primitiveOrNull?.contentOrNull
                 if (conv != null && (botId == conv.id || sessionId == conv.sessionId)) {
                     val itemObj = obj?.get("item") as? JsonObject
-                    val parsed = itemObj?.let { parseSingleMessage(it, _state.value.messages.size) }
+                    val parsed = itemObj?.let { ChatMessageParser.parseSingleMessage(it, _state.value.messages.size) }
                     if (parsed != null) {
                         _state.update { st ->
                             val list = st.messages.toMutableList()
@@ -494,15 +519,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             "room" -> {
                 val conv = _state.value.activeConversation
-                val roomId = obj?.get("roomId")?.jsonPrimitive?.content
+                val roomId = obj?.get("roomId")?.primitiveOrNull?.contentOrNull
                 val isCurrentRoom = conv != null && conv.kind == ConversationKind.ROOM && (roomId == null || roomId == conv.id)
                 scheduleRefresh(includeActiveChat = isCurrentRoom)
             }
             "revision", "live", "state" -> scheduleRefresh(includeActiveChat = _state.value.activeConversation != null)
             "notice" -> {
-                val sender = obj?.get("name")?.jsonPrimitive?.content ?: "DS Bot"
-                val text = obj?.get("text")?.jsonPrimitive?.content ?: "收到新消息"
-                val targetId = obj?.get("botId")?.jsonPrimitive?.content ?: obj?.get("roomId")?.jsonPrimitive?.content
+                val sender = obj?.get("name")?.primitiveOrNull?.contentOrNull ?: "DS Bot"
+                val text = obj?.get("text")?.primitiveOrNull?.contentOrNull ?: "收到新消息"
+                val targetId = obj?.get("botId")?.primitiveOrNull?.contentOrNull ?: obj?.get("roomId")?.primitiveOrNull?.contentOrNull
                 if (resumedActivities == 0 || targetId == null || targetId != _state.value.activeConversation?.id) {
                     NotificationHelper.notify(getApplication(), sender.hashCode(), sender, text)
                 }
@@ -537,20 +562,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         try {
-            val res = activeClient.callBot("state", payload).jsonObject
-            if (client !== activeClient || res["ok"]?.jsonPrimitive?.booleanOrNull != true) return false
-            val value = res["value"] as? JsonObject ?: return false
+            val value = activeClient.callBot("state", payload).requireBotValue()
+            if (client !== activeClient) return false
             parseState(value)
+            if (forceFull) diagnostics.record("state.loaded")
+            _state.update { it.copy(teamSyncError = null) }
             return true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (client === activeClient) _state.update { it.copy(bannerError = e.message) }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            diagnostics.record("state.load_failed", failure)
+            if (client === activeClient) _state.update { it.copy(teamSyncError = "团队列表同步失败，请重试。") }
             return false
         }
     }
 
     fun openConversation(conv: ActiveConversation) {
+        conversationGeneration++
         activeCursor = null
         val hostId = _state.value.pairedHost?.hostDeviceId
         val cached = if (hostId != null) cache.loadMessages(hostId, conv.id) else emptyList()
@@ -565,6 +593,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isStreaming = false,
                 hasMoreMessages = false,
                 isLoadingMessages = cached.isEmpty(),
+                isLoadingEarlier = false,
+                chatLoadError = null,
+                earlierLoadFailed = false,
             )
         }
         viewModelScope.launch { loadMessages(conv, silent = cached.isNotEmpty()) }
@@ -572,6 +603,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeConversation() {
+        conversationGeneration++
         livePollJob?.cancel()
         livePollJob = null
         _state.update { it.copy(activeConversation = null) }
@@ -615,33 +647,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun loadMessages(conv: ActiveConversation, silent: Boolean = false) {
         val activeClient = client ?: return
-        if (!_state.value.isConnected) return
-        if (!silent) _state.update { it.copy(isLoadingMessages = true) }
+        if (!_state.value.isConnected || _state.value.activeConversation != conv) return
+        val generation = conversationGeneration
+        if (!silent) _state.update { it.copy(isLoadingMessages = true, chatLoadError = null) }
         try {
-            val res = fetchChatPage(activeClient, conv, null).jsonObject
-            if (res["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                val value = res["value"]?.jsonObject ?: return
-                if (_state.value.activeConversation?.id == conv.id) {
-                    val parsed = parseMessages(value)
-                    val nextCursor = value["cursor"]?.takeUnless { it is JsonNull }
-                    activeCursor = nextCursor
-                    _state.update {
-                        it.copy(
-                            messages = parsed,
-                            hasMoreMessages = nextCursor != null,
-                            isLoadingMessages = false,
-                        )
-                    }
-                    _state.value.pairedHost?.hostDeviceId?.let { hostId ->
-                        cache.saveMessages(parsed, hostId, conv.id)
-                    }
-                }
+            val value = fetchChatPage(activeClient, conv, null).requireBotValue()
+            val parsed = ChatMessageParser.parseMessages(value)
+            if (generation != conversationGeneration || client !== activeClient) return
+
+            val nextCursor = value["cursor"]?.takeUnless { it is JsonNull }
+            activeCursor = nextCursor
+            _state.update {
+                it.copy(
+                    messages = parsed,
+                    hasMoreMessages = nextCursor != null,
+                    isLoadingMessages = false,
+                    chatLoadError = null,
+                    earlierLoadFailed = false,
+                )
             }
-        } catch (e: Exception) {
-            if (!silent) _state.update { it.copy(bannerError = e.message, isLoadingMessages = false) }
+            _state.value.pairedHost?.hostDeviceId?.let { hostId ->
+                cache.saveMessages(parsed, hostId, conv.id)
+            }
+            if (!silent) diagnostics.record("chat.page_loaded", metric = parsed.size)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            diagnostics.record("chat.page_failed", failure)
+            if (generation == conversationGeneration && client === activeClient &&
+                (!silent || _state.value.messages.isEmpty())
+            ) {
+                _state.update { it.copy(chatLoadError = "消息加载失败，请重试。") }
+            }
         } finally {
-            if (!silent) _state.update { it.copy(isLoadingMessages = false) }
+            if (generation == conversationGeneration && client === activeClient) {
+                _state.update { it.copy(isLoadingMessages = false) }
+            }
         }
+    }
+
+    fun refreshConversation() {
+        val conv = _state.value.activeConversation ?: return
+        viewModelScope.launch { loadMessages(conv) }
     }
 
     fun loadEarlierMessages() {
@@ -649,31 +696,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val cursor = activeCursor ?: return
         val activeClient = client ?: return
         if (_state.value.isLoadingEarlier || !_state.value.isConnected) return
+        val generation = conversationGeneration
 
         viewModelScope.launch {
-            _state.update { it.copy(isLoadingEarlier = true) }
+            _state.update { it.copy(isLoadingEarlier = true, earlierLoadFailed = false) }
             try {
-                val res = fetchChatPage(activeClient, conv, cursor).jsonObject
-                if (res["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    val value = res["value"]?.jsonObject ?: return@launch
-                    if (_state.value.activeConversation?.id == conv.id) {
-                        val older = parseMessages(value)
-                        val existing = _state.value.messages.map { it.id }.toSet()
-                        val uniqueOlder = older.filter { it.id !in existing }
-                        val nextCursor = value["cursor"]?.takeUnless { it is JsonNull }
-                        activeCursor = nextCursor
-                        _state.update {
-                            it.copy(
-                                messages = uniqueOlder + it.messages,
-                                hasMoreMessages = nextCursor != null,
-                            )
-                        }
-                    }
+                val value = fetchChatPage(activeClient, conv, cursor).requireBotValue()
+                val older = ChatMessageParser.parseMessages(value)
+                if (generation != conversationGeneration || client !== activeClient || activeCursor != cursor) return@launch
+
+                val existing = _state.value.messages.map { it.id }.toSet()
+                val uniqueOlder = older.filter { it.id !in existing }
+                val nextCursor = value["cursor"]?.takeUnless { it is JsonNull }
+                activeCursor = nextCursor
+                _state.update {
+                    it.copy(
+                        messages = uniqueOlder + it.messages,
+                        hasMoreMessages = nextCursor != null,
+                    )
                 }
-            } catch (e: Exception) {
-                _state.update { it.copy(bannerError = e.message) }
+                diagnostics.record("chat.earlier_page_loaded", metric = uniqueOlder.size)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                diagnostics.record("chat.earlier_page_failed", failure)
+                if (generation == conversationGeneration && client === activeClient && activeCursor == cursor) {
+                    _state.update { it.copy(earlierLoadFailed = true) }
+                }
             } finally {
-                _state.update { it.copy(isLoadingEarlier = false) }
+                if (generation == conversationGeneration && client === activeClient) {
+                    _state.update { it.copy(isLoadingEarlier = false) }
+                }
             }
         }
     }
@@ -741,10 +794,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             put("mediaType", JsonPrimitive(att.mediaType))
                             put("data", JsonPrimitive(b64))
                             put("name", JsonPrimitive(att.name))
-                        }).jsonObject
-                        val id = stageRes["value"]?.jsonObject?.get("id")?.jsonPrimitive?.content
-                        if (stageRes["ok"]?.jsonPrimitive?.booleanOrNull != true || id.isNullOrEmpty()) {
-                            val err = stageRes["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "图片上传失败"
+                        }).requireObject()
+                        val id = stageRes["value"]?.objectOrNull?.get("id")?.primitiveOrNull?.contentOrNull
+                        if (stageRes["ok"]?.primitiveOrNull?.booleanOrNull != true || id.isNullOrEmpty()) {
+                            val err = stageRes["error"]?.objectOrNull?.get("message")?.primitiveOrNull?.contentOrNull ?: "图片上传失败"
                             _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
                             onFailed?.invoke()
                             return@launch
@@ -754,10 +807,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val stageRes = activeClient.callBot("stage-file", buildJsonObject {
                             put("name", JsonPrimitive(att.name))
                             put("data", JsonPrimitive(b64))
-                        }).jsonObject
-                        val id = stageRes["value"]?.jsonObject?.get("id")?.jsonPrimitive?.content
-                        if (stageRes["ok"]?.jsonPrimitive?.booleanOrNull != true || id.isNullOrEmpty()) {
-                            val err = stageRes["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "文件上传失败"
+                        }).requireObject()
+                        val id = stageRes["value"]?.objectOrNull?.get("id")?.primitiveOrNull?.contentOrNull
+                        if (stageRes["ok"]?.primitiveOrNull?.booleanOrNull != true || id.isNullOrEmpty()) {
+                            val err = stageRes["error"]?.objectOrNull?.get("message")?.primitiveOrNull?.contentOrNull ?: "文件上传失败"
                             _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
                             onFailed?.invoke()
                             return@launch
@@ -775,9 +828,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (stagedFileIds.isNotEmpty()) {
                         put("files", kotlinx.serialization.json.JsonArray(stagedFileIds.map { JsonPrimitive(it) }))
                     }
-                }).jsonObject
-                if (res["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                    val err = res["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "发送失败"
+                }).requireObject()
+                if (res["ok"]?.primitiveOrNull?.booleanOrNull != true) {
+                    val err = res["error"]?.objectOrNull?.get("message")?.primitiveOrNull?.contentOrNull ?: "发送失败"
                     _state.update { st -> st.copy(bannerError = err, messages = st.messages.filterNot { it.id == localId }) }
                     onFailed?.invoke()
                     return@launch
@@ -843,21 +896,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val memDeferred = async {
-                runCatching { activeClient.callBot("memory-view", buildJsonObject { put("botId", JsonPrimitive(botId)) }).jsonObject }.getOrNull()
+                runCatching { activeClient.callBot("memory-view", buildJsonObject { put("botId", JsonPrimitive(botId)) }).requireObject() }.getOrNull()
             }
             val usageDeferred = async {
-                runCatching { activeClient.callBot("usage-summary", buildJsonObject { put("botId", JsonPrimitive(botId)) }).jsonObject }.getOrNull()
+                runCatching { activeClient.callBot("usage-summary", buildJsonObject { put("botId", JsonPrimitive(botId)) }).requireObject() }.getOrNull()
             }
-            val mv = memDeferred.await()?.get("value")?.jsonObject
-            val uv = usageDeferred.await()?.get("value")?.jsonObject
+            val mv = memDeferred.await()?.get("value")?.objectOrNull
+            val uv = usageDeferred.await()?.get("value")?.objectOrNull
 
-            val memSummary = mv?.get("summary")?.jsonPrimitive?.content
-            val memCount = mv?.get("count")?.jsonPrimitive?.intOrNull ?: mv?.get("entries")?.jsonArray?.size ?: 0
-            val tokens24h = uv?.get("day")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
-                ?: uv?.get("tokens24h")?.jsonPrimitive?.intOrNull
-                ?: uv?.get("total")?.jsonPrimitive?.intOrNull ?: 0
-            val tokensTotal = uv?.get("total")?.jsonObject?.get("tokens")?.jsonPrimitive?.intOrNull
-                ?: uv?.get("allTime")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull ?: tokens24h
+            val memSummary = mv?.get("summary")?.primitiveOrNull?.contentOrNull
+            val memCount = mv?.get("count")?.primitiveOrNull?.intOrNull ?: mv?.get("entries")?.arrayOrNull?.size ?: 0
+            val tokens24h = uv?.get("day")?.objectOrNull?.get("total")?.primitiveOrNull?.intOrNull
+                ?: uv?.get("tokens24h")?.primitiveOrNull?.intOrNull
+                ?: uv?.get("total")?.primitiveOrNull?.intOrNull ?: 0
+            val tokensTotal = uv?.get("total")?.objectOrNull?.get("tokens")?.primitiveOrNull?.intOrNull
+                ?: uv?.get("total")?.primitiveOrNull?.intOrNull
+                ?: uv?.get("allTime")?.objectOrNull?.get("total")?.primitiveOrNull?.intOrNull ?: tokens24h
 
             _state.update { st ->
                 st.copy(
@@ -889,10 +943,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val res = activeClient.callBot("avatar", buildJsonObject {
                         put("botId", JsonPrimitive(bot.id))
                         put("ref", JsonPrimitive(ref))
-                    }).jsonObject
-                    if (res["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                        val value = res["value"]?.jsonObject
-                        val dataStr = value?.get("data")?.jsonPrimitive?.content ?: value?.get("image")?.jsonPrimitive?.content
+                    }).requireObject()
+                    if (res["ok"]?.primitiveOrNull?.booleanOrNull == true) {
+                        val value = res["value"]?.objectOrNull
+                        val dataStr = value?.get("data")?.primitiveOrNull?.contentOrNull ?: value?.get("image")?.primitiveOrNull?.contentOrNull
                         if (dataStr != null) {
                             val rawB64 = dataStr.substringAfterLast(",")
                             val bytes = Base64.decode(rawB64, Base64.DEFAULT)
@@ -913,11 +967,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun extractWorkingIds(value: JsonObject): Set<String> {
         val ids = mutableSetOf<String>()
-        val legacyArr = value["work"]?.jsonObject?.get("running")?.jsonArray ?: value["running"]?.jsonArray ?: emptyList()
+        val legacyArr = value["work"]?.objectOrNull?.get("running")?.arrayOrNull ?: value["running"]?.arrayOrNull ?: emptyList()
         for (elem in legacyArr) {
-            (elem as? JsonPrimitive)?.content?.let { ids.add(it) }
-            (elem as? JsonObject)?.get("sessionId")?.jsonPrimitive?.content?.let { ids.add(it) }
-            (elem as? JsonObject)?.get("botId")?.jsonPrimitive?.content?.let { ids.add(it) }
+            elem.primitiveOrNull?.contentOrNull?.let { ids.add(it) }
+            (elem as? JsonObject)?.get("sessionId")?.primitiveOrNull?.contentOrNull?.let { ids.add(it) }
+            (elem as? JsonObject)?.get("botId")?.primitiveOrNull?.contentOrNull?.let { ids.add(it) }
         }
         val work = value["work"] as? JsonObject
         if (work != null) {
@@ -926,43 +980,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 for ((k, v) in mapObj) {
                     if (v is JsonNull) continue
                     if (v is JsonPrimitive && v.booleanOrNull == false) continue
-                    if (v is kotlinx.serialization.json.JsonArray && v.isEmpty()) continue
+                    if (v is JsonArray && v.isEmpty()) continue
                     if (v is JsonObject && v.isEmpty()) continue
                     ids.add(k)
-                    (v as? JsonObject)?.get("sessionId")?.jsonPrimitive?.content?.let { ids.add(it) }
-                    (v as? JsonObject)?.get("botId")?.jsonPrimitive?.content?.let { ids.add(it) }
+                    (v as? JsonObject)?.get("sessionId")?.primitiveOrNull?.contentOrNull?.let { ids.add(it) }
+                    (v as? JsonObject)?.get("botId")?.primitiveOrNull?.contentOrNull?.let { ids.add(it) }
                 }
             }
-            work["activeRooms"]?.jsonArray?.forEach { (it as? JsonPrimitive)?.content?.let { ids.add(it) } }
+            work["activeRooms"]?.arrayOrNull?.forEach { it.primitiveOrNull?.contentOrNull?.let { ids.add(it) } }
         }
         return ids
     }
 
     private fun parseState(value: JsonObject) {
-        value["revision"]?.jsonPrimitive?.intOrNull?.let { lastRevision = it }
-        value["liveKey"]?.jsonPrimitive?.content?.let { lastLiveKey = it }
+        value["revision"]?.primitiveOrNull?.intOrNull?.let { lastRevision = it }
+        value["liveKey"]?.primitiveOrNull?.contentOrNull?.let { lastLiveKey = it }
 
         val running = extractWorkingIds(value)
 
         if (value.containsKey("work") || value.containsKey("approvals")) {
-            val arr = value["work"]?.jsonObject?.get("approvals")?.jsonArray ?: value["approvals"]?.jsonArray ?: emptyList()
+            val arr = value["work"]?.objectOrNull?.get("approvals")?.arrayOrNull ?: value["approvals"]?.arrayOrNull ?: emptyList()
             val approvals = arr.mapNotNull { elem ->
                 val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val tool = obj["tool"]?.jsonPrimitive?.content ?: obj["toolName"]?.jsonPrimitive?.content ?: obj["kind"]?.jsonPrimitive?.content
+                val id = obj["id"]?.primitiveOrNull?.contentOrNull ?: return@mapNotNull null
+                val tool = obj["tool"]?.primitiveOrNull?.contentOrNull ?: obj["toolName"]?.primitiveOrNull?.contentOrNull ?: obj["kind"]?.primitiveOrNull?.contentOrNull
                 ApprovalItem(
                     id = id,
-                    botId = obj["botId"]?.jsonPrimitive?.content,
-                    sessionId = obj["sessionId"]?.jsonPrimitive?.content,
-                    title = obj["title"]?.jsonPrimitive?.content ?: tool ?: "需要审批",
-                    detail = obj["summary"]?.jsonPrimitive?.content ?: obj["command"]?.jsonPrimitive?.content ?: obj["description"]?.jsonPrimitive?.content ?: obj["text"]?.jsonPrimitive?.content ?: "",
+                    botId = obj["botId"]?.primitiveOrNull?.contentOrNull,
+                    sessionId = obj["sessionId"]?.primitiveOrNull?.contentOrNull,
+                    title = obj["title"]?.primitiveOrNull?.contentOrNull ?: tool ?: "需要审批",
+                    detail = obj["summary"]?.primitiveOrNull?.contentOrNull ?: obj["command"]?.primitiveOrNull?.contentOrNull ?: obj["description"]?.primitiveOrNull?.contentOrNull ?: obj["text"]?.primitiveOrNull?.contentOrNull ?: "",
                     toolName = tool,
                 )
             }
             _state.update { it.copy(approvals = approvals) }
         }
 
-        if (value["unchanged"]?.jsonPrimitive?.booleanOrNull == true) {
+        if (value["unchanged"]?.primitiveOrNull?.booleanOrNull == true) {
             _state.update { st ->
                 st.copy(
                     bots = st.bots.map { it.copy(isWorking = it.id in running || it.sessionId in running) },
@@ -973,59 +1027,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val mainIds = value["mainBotIds"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.content }?.toSet() ?: emptySet()
+        val mainIds = value["mainBotIds"]?.arrayOrNull?.mapNotNull { it.primitiveOrNull?.contentOrNull }?.toSet() ?: emptySet()
 
-        val bots = value["bots"]?.jsonArray?.mapNotNull { elem ->
+        val bots = value["bots"]?.arrayOrNull?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.content ?: id
-            val model = obj["model"]?.jsonPrimitive?.content ?: obj["appliedModel"]?.jsonPrimitive?.content
-            val sessionId = obj["sessionId"]?.jsonPrimitive?.content ?: obj["chat"]?.jsonPrimitive?.content ?: id
-            val isMain = id in mainIds || (obj["main"]?.jsonPrimitive?.booleanOrNull == true) || (obj["isMain"]?.jsonPrimitive?.booleanOrNull == true)
+            val id = obj["id"]?.primitiveOrNull?.contentOrNull ?: return@mapNotNull null
+            val name = obj["name"]?.primitiveOrNull?.contentOrNull ?: id
+            val model = obj["model"]?.primitiveOrNull?.contentOrNull ?: obj["appliedModel"]?.primitiveOrNull?.contentOrNull
+            val sessionId = obj["sessionId"]?.primitiveOrNull?.contentOrNull ?: obj["chat"]?.primitiveOrNull?.contentOrNull ?: id
+            val isMain = id in mainIds || (obj["main"]?.primitiveOrNull?.booleanOrNull == true) || (obj["isMain"]?.primitiveOrNull?.booleanOrNull == true)
             BotItem(
                 id = id,
                 name = name,
-                role = obj["role"]?.jsonPrimitive?.content ?: model ?: "DS Bot",
+                role = obj["role"]?.primitiveOrNull?.contentOrNull ?: model ?: "DS Bot",
                 model = model,
-                engine = obj["engine"]?.jsonPrimitive?.content,
-                instructions = obj["instructions"]?.jsonPrimitive?.content ?: obj["systemPrompt"]?.jsonPrimitive?.content,
-                workspace = obj["workspace"]?.jsonPrimitive?.content ?: obj["cwd"]?.jsonPrimitive?.content,
-                avatarRef = obj["avatarRef"]?.jsonPrimitive?.content ?: obj["photoRef"]?.jsonPrimitive?.content ?: obj["avatar"]?.jsonObject?.get("image")?.jsonPrimitive?.content,
-                avatarShape = obj["avatar"]?.jsonObject?.get("shape")?.jsonPrimitive?.content ?: obj["shape"]?.jsonPrimitive?.content,
-                preview = obj["preview"]?.jsonPrimitive?.content,
-                lastAt = obj["lastAt"]?.jsonPrimitive?.doubleOrNull,
-                colorHex = obj["color"]?.jsonPrimitive?.content,
+                engine = obj["engine"]?.primitiveOrNull?.contentOrNull,
+                instructions = obj["instructions"]?.primitiveOrNull?.contentOrNull ?: obj["systemPrompt"]?.primitiveOrNull?.contentOrNull,
+                workspace = obj["workspace"]?.primitiveOrNull?.contentOrNull ?: obj["cwd"]?.primitiveOrNull?.contentOrNull,
+                avatarRef = obj["avatarRef"]?.primitiveOrNull?.contentOrNull ?: obj["photoRef"]?.primitiveOrNull?.contentOrNull ?: obj["avatar"]?.objectOrNull?.get("imageRef")?.primitiveOrNull?.contentOrNull
+                    ?: obj["avatar"]?.objectOrNull?.get("image")?.primitiveOrNull?.contentOrNull,
+                avatarShape = obj["avatar"]?.objectOrNull?.get("shape")?.primitiveOrNull?.contentOrNull ?: obj["shape"]?.primitiveOrNull?.contentOrNull,
+                preview = obj["preview"]?.primitiveOrNull?.contentOrNull,
+                lastAt = obj["lastAt"]?.primitiveOrNull?.doubleOrNull,
+                colorHex = obj["color"]?.primitiveOrNull?.contentOrNull,
                 sessionId = sessionId,
                 isMain = isMain,
-                isPrivate = obj["private"]?.jsonPrimitive?.booleanOrNull == true,
-                isWorking = id in running || sessionId in running || (obj["working"]?.jsonPrimitive?.booleanOrNull == true),
+                isPrivate = obj["private"]?.primitiveOrNull?.booleanOrNull == true,
+                isWorking = id in running || sessionId in running || (obj["working"]?.primitiveOrNull?.booleanOrNull == true),
             )
         } ?: _state.value.bots
 
-        val rooms = value["rooms"]?.jsonArray?.mapNotNull { elem ->
+        val rooms = value["rooms"]?.arrayOrNull?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val sessionId = obj["sessionId"]?.jsonPrimitive?.content ?: id
+            val id = obj["id"]?.primitiveOrNull?.contentOrNull ?: return@mapNotNull null
+            val sessionId = obj["sessionId"]?.primitiveOrNull?.contentOrNull ?: id
             RoomItem(
                 id = id,
-                name = obj["name"]?.jsonPrimitive?.content ?: "群聊",
-                preview = obj["preview"]?.jsonPrimitive?.content,
-                lastAt = obj["lastAt"]?.jsonPrimitive?.doubleOrNull,
-                memberIds = obj["members"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList(),
+                name = obj["name"]?.primitiveOrNull?.contentOrNull ?: "群聊",
+                preview = obj["preview"]?.primitiveOrNull?.contentOrNull,
+                lastAt = obj["lastAt"]?.primitiveOrNull?.doubleOrNull,
+                memberIds = obj["members"]?.arrayOrNull?.mapNotNull { it.primitiveOrNull?.contentOrNull } ?: emptyList(),
                 sessionId = sessionId,
-                isWorking = id in running || sessionId in running || (obj["working"]?.jsonPrimitive?.booleanOrNull == true),
+                isWorking = id in running || sessionId in running || (obj["working"]?.primitiveOrNull?.booleanOrNull == true),
             )
         } ?: _state.value.rooms
 
-        val agents = value["agents"]?.jsonArray?.mapNotNull { elem ->
+        val agents = value["agents"]?.arrayOrNull?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val sessionId = obj["sessionId"]?.jsonPrimitive?.content ?: id
+            val id = obj["id"]?.primitiveOrNull?.contentOrNull ?: return@mapNotNull null
+            val sessionId = obj["sessionId"]?.primitiveOrNull?.contentOrNull ?: id
             AgentItem(
                 id = id,
-                name = obj["name"]?.jsonPrimitive?.content ?: obj["title"]?.jsonPrimitive?.content ?: "DSH Agent",
+                name = obj["name"]?.primitiveOrNull?.contentOrNull ?: obj["title"]?.primitiveOrNull?.contentOrNull ?: "DSH Agent",
                 sessionId = sessionId,
-                preset = obj["preset"]?.jsonPrimitive?.content ?: obj["agentPreset"]?.jsonPrimitive?.content ?: "dsh",
+                preset = obj["preset"]?.primitiveOrNull?.contentOrNull ?: obj["agentPreset"]?.primitiveOrNull?.contentOrNull ?: "dsh",
                 isWorking = id in running || sessionId in running,
             )
         } ?: _state.value.agents
@@ -1045,78 +1100,5 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
-    }
-
-    private fun parseMessages(value: JsonObject): List<ChatMessageItem> {
-        val rawList = value["items"]?.jsonArray ?: value["messages"]?.jsonArray ?: value["turns"]?.jsonArray ?: value["rows"]?.jsonArray ?: emptyList()
-        return rawList.mapIndexedNotNull { idx, elem ->
-            (elem as? JsonObject)?.let { parseSingleMessage(it, idx) }
-        }
-    }
-
-    private fun parseSingleMessage(obj: JsonObject, idx: Int): ChatMessageItem? {
-        val seqId = obj["seq"]?.jsonPrimitive?.intOrNull?.let { seq ->
-            val blk = obj["block"]?.jsonPrimitive?.intOrNull ?: 0
-            "seq-$seq-$blk"
-        }
-        val id = obj["id"]?.jsonPrimitive?.content ?: seqId ?: "msg-$idx"
-        val kind = obj["kind"]?.jsonPrimitive?.content ?: obj["role"]?.jsonPrimitive?.content ?: "bot"
-        val text = extractText(obj)
-        val attachments = extractAttachments(obj, id)
-        if (text.isEmpty() && attachments.isEmpty() && kind != "event") return null
-        val steps = obj["steps"]?.jsonArray?.mapIndexedNotNull { sIdx, sElem ->
-            val sObj = sElem as? JsonObject ?: return@mapIndexedNotNull null
-            ToolStepItem(
-                id = "$id-s$sIdx",
-                name = sObj["name"]?.jsonPrimitive?.content ?: sObj["tool"]?.jsonPrimitive?.content ?: sObj["kind"]?.jsonPrimitive?.content ?: "tool",
-                summary = sObj["summary"]?.jsonPrimitive?.content ?: sObj["input"]?.jsonPrimitive?.content ?: sObj["text"]?.jsonPrimitive?.content ?: "",
-                status = sObj["status"]?.jsonPrimitive?.content ?: "ok",
-            )
-        } ?: emptyList()
-
-        val ts = obj["time"]?.jsonPrimitive?.doubleOrNull ?: obj["timestamp"]?.jsonPrimitive?.doubleOrNull
-        return ChatMessageItem(
-            id = id,
-            kind = kind,
-            senderName = obj["name"]?.jsonPrimitive?.content ?: obj["senderName"]?.jsonPrimitive?.content,
-            senderColor = obj["color"]?.jsonPrimitive?.content,
-            text = text.ifEmpty { obj["event"]?.jsonPrimitive?.content ?: "" },
-            thinking = obj["thinking"]?.jsonPrimitive?.content ?: obj["reasoning"]?.jsonPrimitive?.content,
-            thinkingMs = obj["thinkingMs"]?.jsonPrimitive?.intOrNull ?: obj["duration"]?.jsonPrimitive?.intOrNull,
-            steps = steps,
-            attachments = attachments,
-            timestampMs = ts?.let { if (it > 1e12) it.toLong() else (it * 1000).toLong() },
-            isEvent = kind == "event",
-        )
-    }
-
-    private fun extractAttachments(obj: JsonObject, messageId: String): List<MessageAttachmentSummary> {
-        val out = mutableListOf<MessageAttachmentSummary>()
-        obj["images"]?.jsonArray?.forEachIndexed { i, elem ->
-            val img = elem as? JsonObject ?: return@forEachIndexed
-            val attId = img["attachmentId"]?.jsonPrimitive?.content ?: "$messageId-img-$i"
-            val name = img["name"]?.jsonPrimitive?.content ?: "图片 ${i + 1}"
-            out.add(MessageAttachmentSummary(attId, "image", name, img["bytes"]?.jsonPrimitive?.intOrNull))
-        }
-        obj["files"]?.jsonArray?.forEachIndexed { i, elem ->
-            val f = elem as? JsonObject ?: return@forEachIndexed
-            val attId = f["attachmentId"]?.jsonPrimitive?.content ?: "$messageId-file-$i"
-            val name = f["name"]?.jsonPrimitive?.content ?: "文件 ${i + 1}"
-            val lower = name.lowercase()
-            val isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".m4v") || lower.endsWith(".webm")
-            out.add(MessageAttachmentSummary(attId, if (isVideo) "video" else "file", name, f["bytes"]?.jsonPrimitive?.intOrNull))
-        }
-        return out
-    }
-
-    private fun extractText(obj: JsonObject): String {
-        obj["text"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let { return it }
-        (obj["content"] as? JsonPrimitive)?.content?.takeIf { it.isNotEmpty() }?.let { return it }
-        (obj["content"] as? kotlinx.serialization.json.JsonArray)?.let { arr ->
-            val joined = arr.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.content }.joinToString("\n")
-            if (joined.isNotEmpty()) return joined
-        }
-        obj["reply"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let { return it }
-        return ""
     }
 }

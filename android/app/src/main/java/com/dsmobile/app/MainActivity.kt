@@ -156,7 +156,7 @@ private fun DSMobileRoot(viewModel: AppViewModel) {
                     onReportError = { viewModel.reportError(it) },
                     onStop = { viewModel.stopCurrentWork() },
                     onLoadEarlier = { viewModel.loadEarlierMessages() },
-                    onRefresh = { viewModel.openConversation(activeConv) },
+                    onRefresh = { viewModel.refreshConversation() },
                     onToggleFlatLayout = { viewModel.toggleFlatLayout() },
                     onAnswerApproval = { item, allow -> viewModel.answerApproval(item, allow) },
                     onLoadBotDetail = { viewModel.loadBotDetail(it) },

@@ -140,7 +140,8 @@ fun SidebarScreen(
             }
 
             val busyConnNow = state.isSyncing || state.connectionState is com.dsmobile.app.network.ConnectionState.Connecting || state.connectionState is com.dsmobile.app.network.ConnectionState.Handshaking
-            if (state.bannerError != null && !busyConnNow) {
+            val bannerError = state.bannerError ?: state.teamSyncError
+            if (bannerError != null && !busyConnNow) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFFF9800).copy(alpha = 0.14f)),
@@ -152,8 +153,12 @@ fun SidebarScreen(
                         ) {
                             Icon(Icons.Filled.Warning, contentDescription = null, tint = Color(0xFFFF9800), modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(state.bannerError, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
-                            TextButton(onClick = onReconnect) { Text("重连") }
+                            Text(bannerError, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                            if (state.isConnected) {
+                                TextButton(onClick = onRefresh) { Text("刷新") }
+                            } else {
+                                TextButton(onClick = onReconnect) { Text("重连") }
+                            }
                         }
                     }
                 }

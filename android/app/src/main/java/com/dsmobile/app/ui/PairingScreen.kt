@@ -163,6 +163,7 @@ fun PairingScreen(
             textAlign = TextAlign.Center,
         )
 
+        ExportDiagnosticsButton()
         ApkUpdateCard()
     }
 

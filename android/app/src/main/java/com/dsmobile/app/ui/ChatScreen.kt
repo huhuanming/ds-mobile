@@ -232,6 +232,21 @@ fun ChatScreen(
             }
         }
 
+        state.chatLoadError?.let { error ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    error,
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = onRefresh, enabled = state.isConnected) { Text("重试") }
+            }
+        }
+
         // Header Island (working capsule)
         if (isWorking || state.isStreaming) {
             Surface(
@@ -302,7 +317,7 @@ fun ChatScreen(
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else {
                             TextButton(onClick = onLoadEarlier) {
-                                Text("加载更早消息", color = DSColors.Accent)
+                                Text(if (state.earlierLoadFailed) "重试加载更早消息" else "加载更早消息")
                             }
                         }
                     }
@@ -315,7 +330,7 @@ fun ChatScreen(
                         CircularProgressIndicator()
                     }
                 }
-            } else if (state.messages.isEmpty()) {
+            } else if (state.messages.isEmpty() && state.chatLoadError == null) {
                 item {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(top = 64.dp),

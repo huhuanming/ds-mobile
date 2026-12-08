@@ -136,6 +136,7 @@ fun SettingsScreen(
                     KeyValueRow("加密协议", "Noise_IK_25519_ChaChaPoly_SHA256")
                     KeyValueRow("当前状态", statusLabel)
                     Button(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) { Text("立即重连") }
+                    ExportDiagnosticsButton()
                 }
             }
 

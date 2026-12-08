@@ -6,6 +6,8 @@ import com.dsmobile.app.crypto.LocalDeviceIdentity
 import com.dsmobile.app.crypto.NoiseIKInitiator
 import com.dsmobile.app.crypto.PairedHostConfig
 import com.dsmobile.app.crypto.SecureFragmentCodec
+import com.dsmobile.app.store.DiagnosticLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -21,6 +24,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,6 +33,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -42,9 +47,10 @@ sealed class ConnectionState {
     data class Failed(val message: String) : ConnectionState()
 }
 
-class RelayClient(
+internal class RelayClient(
     private val identity: LocalDeviceIdentity,
     private var host: PairedHostConfig,
+    private val diagnostics: DiagnosticLog,
     private val onStateChange: (ConnectionState) -> Unit,
     private val onEvent: (String, JsonElement) -> Unit,
     private val onPairingCompleted: (String) -> Unit,
@@ -77,12 +83,15 @@ class RelayClient(
         val request = try {
             Request.Builder().url(resolvedURL ?: host.serverURL).build()
         } catch (e: Exception) {
+            isRunning = false
+            diagnostics.record("relay.invalid_url", e)
             onStateChange(ConnectionState.Failed("无效的 Relay 地址"))
             return
         }
 
         ws = okHttp.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                diagnostics.record("relay.websocket_open")
                 sendHello(webSocket)
                 pingJob?.cancel()
                 pingJob = scope.launch {
@@ -100,19 +109,25 @@ class RelayClient(
                     val frame = json.decodeFromString<ControlFrame>(text)
                     handleControlFrame(webSocket, frame)
                 } catch (e: Exception) {
-                    if (isRunning) onStateChange(ConnectionState.Failed(e.message ?: "协议解析失败"))
+                    if (isRunning) {
+                        diagnostics.record("relay.protocol_failed", e)
+                        failAllPending(IOException("Relay 协议解析失败"))
+                        onStateChange(ConnectionState.Failed("Relay 协议解析失败"))
+                    }
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (isRunning) {
+                    diagnostics.record("relay.websocket_failed", t, response?.code)
                     failAllPending(t)
-                    onStateChange(ConnectionState.Failed(t.message ?: "连接中断"))
+                    onStateChange(ConnectionState.Failed("Relay 连接中断"))
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (isRunning) {
+                    diagnostics.record("relay.websocket_closed", metric = code)
                     failAllPending(Exception("连接已关闭"))
                     onStateChange(ConnectionState.Disconnected)
                 }
@@ -158,7 +173,20 @@ class RelayClient(
         try {
             val plain = json.encodeToString(msg).toByteArray(Charsets.UTF_8)
             sendEncrypted(activeNoise, cid, plain)
-            return deferred.await()
+            val result = when (endpoint) {
+                "state", "chat", "room-chat", "agent-chat" ->
+                    withTimeoutOrNull(30_000L) { deferred.await() } ?: throw IOException("请求超时")
+                else -> deferred.await()
+            }
+            if (result.objectOrNull?.get("ok")?.primitiveOrNull?.booleanOrNull == false) {
+                diagnostics.record("rpc.$endpoint.rejected")
+            }
+            return result
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            diagnostics.record("rpc.$endpoint.failed", failure)
+            throw failure
         } finally {
             pendingRPCs.remove(reqId)
         }
@@ -225,6 +253,7 @@ class RelayClient(
             "connect.accepted" -> {
                 val cid = p["connectionId"]?.jsonPrimitive?.content ?: return
                 connectionId = cid
+                diagnostics.record("relay.noise_started")
                 onStateChange(ConnectionState.Handshaking)
 
                 val prologue = NoiseIKInitiator.makePrologue(cid, host.hostDeviceId, identity.deviceId)
@@ -254,6 +283,7 @@ class RelayClient(
             "connect.rejected", "error" -> {
                 val code = p["code"]?.jsonPrimitive?.content ?: "ERROR"
                 val msg = p["message"]?.jsonPrimitive?.content ?: code
+                diagnostics.record(if (frame.type == "connect.rejected") "relay.connect_rejected" else "relay.error")
                 onStateChange(ConnectionState.Failed("$code: $msg"))
                 socket.close(1000, code)
             }
@@ -269,6 +299,7 @@ class RelayClient(
                 }.getOrNull()
                 val resolvedName = hostHello?.get("name")?.jsonPrimitive?.content ?: host.hostName
                 host = host.copy(hostName = resolvedName, pendingPairingCode = null)
+                diagnostics.record("relay.noise_connected")
                 onPairingCompleted(resolvedName)
                 onStateChange(ConnectionState.Connected(resolvedName))
             }
