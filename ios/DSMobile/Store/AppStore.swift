@@ -57,6 +57,7 @@ final class AppStore: ObservableObject {
     private var lastRevision: Int?
     private var lastLiveKey: String?
     private var activeCursor: JSONValue?
+    private var messageLoadID: UUID?
     private var fetchingAvatars: Set<String> = []
 
     init() {
@@ -215,6 +216,8 @@ final class AppStore: ObservableObject {
         messages = []
         avatars = [:]
         activeConversation = nil
+        messageLoadID = nil
+        isLoadingMessages = false
         lastRevision = nil
         lastLiveKey = nil
         connectionState = .disconnected
@@ -475,6 +478,8 @@ final class AppStore: ObservableObject {
 
     func openConversation(_ conv: ActiveConversation) {
         activeConversation = conv
+        messageLoadID = nil
+        isLoadingMessages = false
         activeCursor = nil
         hasMoreMessages = false
         streamingText = ""
@@ -494,8 +499,11 @@ final class AppStore: ObservableObject {
         reconcileLivePolling()
     }
 
-    func closeConversation() {
+    func closeConversation(_ conv: ActiveConversation) {
+        guard activeConversation?.route == conv.route else { return }
         activeConversation = nil
+        messageLoadID = nil
+        isLoadingMessages = false
         livePollTask?.cancel()
         livePollTask = nil
     }
@@ -533,14 +541,20 @@ final class AppStore: ObservableObject {
     }
 
     func loadMessages(for conv: ActiveConversation, silent: Bool = false) async {
-        guard let client, isConnected else { return }
+        guard let client, isConnected, activeConversation?.route == conv.route else { return }
+        let loadID = UUID()
+        messageLoadID = loadID
         if !silent { isLoadingMessages = true }
-        defer { if !silent { isLoadingMessages = false } }
+        defer {
+            if messageLoadID == loadID {
+                isLoadingMessages = false
+            }
+        }
 
         do {
             let res = try await fetchChatPage(client: client, conv: conv, cursor: nil)
             guard res["ok"]?.boolValue == true, let value = res["value"] else { return }
-            if activeConversation?.id == conv.id {
+            if activeConversation?.route == conv.route, messageLoadID == loadID {
                 let parsed = parseMessages(value)
                 self.messages = parsed
                 let nextCursor = value["cursor"]
@@ -551,7 +565,7 @@ final class AppStore: ObservableObject {
                 }
             }
         } catch {
-            if !silent { bannerError = error.localizedDescription }
+            if !silent, messageLoadID == loadID { bannerError = error.localizedDescription }
         }
     }
 

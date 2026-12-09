@@ -157,12 +157,20 @@ struct BotRuntimeDetail: Equatable {
 }
 
 struct ActiveConversation: Hashable {
+    struct Route: Hashable {
+        let kind: ConversationKind
+        let id: String
+        let sessionId: String
+    }
+
     let kind: ConversationKind
     let id: String
     let sessionId: String
     let title: String
     let subtitle: String
     let colorHex: String
+
+    var route: Route { Route(kind: kind, id: id, sessionId: sessionId) }
 }
 
 /// Official ds-bot ink palette from ds-bot/src/client/inks.js

@@ -1,7 +1,6 @@
 package com.dsmobile.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,8 +63,9 @@ fun SidebarScreen(
     onOpenConversation: (ActiveConversation) -> Unit,
     onReconnect: () -> Unit,
     onRefresh: () -> Unit,
+    isSidebar: Boolean = false,
 ) {
-    var search by remember { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
     val mainBot = remember(state.bots) { state.bots.firstOrNull { it.isMain } }
     val otherBots = remember(state.bots, mainBot, search) {
         state.bots
@@ -185,12 +187,13 @@ fun SidebarScreen(
                 }
             }
 
-            // Main Bot Hero Tile (1:1 DS Bot centered Whale + Star + Role pill)
             if (mainBot != null && (search.isBlank() || mainBot.name.contains(search, true))) {
                 item(key = "main-${mainBot.id}") {
+                    val selected = state.isSelected(ConversationKind.BOT, mainBot.id)
                     Card(
                         shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        colors = conversationCardColors(selected),
+                        modifier = Modifier.fillMaxWidth().selectable(selected = selected) {
                             onOpenConversation(
                                 ActiveConversation(
                                     kind = ConversationKind.BOT,
@@ -203,28 +206,50 @@ fun SidebarScreen(
                             )
                         },
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            BotAvatarView(
-                                bot = mainBot,
-                                avatarBitmap = mainBot.avatarRef?.let { state.avatars[it] },
-                                size = 68.dp,
-                                showMainStar = true,
-                            )
-                            Text(mainBot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                        if (isSidebar) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(
-                                    mainBot.role,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                BotAvatarView(
+                                    bot = mainBot,
+                                    avatarBitmap = mainBot.avatarRef?.let { state.avatars[it] },
+                                    size = 42.dp,
+                                    showMainStar = true,
+                                    showWorkingDot = true,
                                 )
+                                Column {
+                                    Text(mainBot.name, style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(mainBot.preview ?: mainBot.role, style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                BotAvatarView(
+                                    bot = mainBot,
+                                    avatarBitmap = mainBot.avatarRef?.let { state.avatars[it] },
+                                    size = 68.dp,
+                                    showMainStar = true,
+                                )
+                                Text(mainBot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                ) {
+                                    Text(
+                                        mainBot.role,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -234,9 +259,11 @@ fun SidebarScreen(
             if (otherBots.isNotEmpty()) {
                 item { SectionHeader("DS Bot 团队") }
                 items(otherBots, key = { "bot-${it.id}" }) { bot ->
+                    val selected = state.isSelected(ConversationKind.BOT, bot.id)
                     Card(
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        colors = conversationCardColors(selected),
+                        modifier = Modifier.fillMaxWidth().selectable(selected = selected) {
                             onOpenConversation(
                                 ActiveConversation(
                                     kind = ConversationKind.BOT,
@@ -262,7 +289,8 @@ fun SidebarScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(bot.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Text(bot.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     if (bot.isPrivate) {
                                         Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -286,9 +314,11 @@ fun SidebarScreen(
             if (rooms.isNotEmpty()) {
                 item { SectionHeader("群聊") }
                 items(rooms, key = { "room-${it.id}" }) { room ->
+                    val selected = state.isSelected(ConversationKind.ROOM, room.id)
                     Card(
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        colors = conversationCardColors(selected),
+                        modifier = Modifier.fillMaxWidth().selectable(selected = selected) {
                             onOpenConversation(
                                 ActiveConversation(
                                     kind = ConversationKind.ROOM,
@@ -330,9 +360,11 @@ fun SidebarScreen(
             if (agents.isNotEmpty()) {
                 item { SectionHeader("DSH Agent 会话") }
                 items(agents, key = { "agent-${it.id}" }) { agent ->
+                    val selected = state.isSelected(ConversationKind.AGENT, agent.id)
                     Card(
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        colors = conversationCardColors(selected),
+                        modifier = Modifier.fillMaxWidth().selectable(selected = selected) {
                             onOpenConversation(
                                 ActiveConversation(
                                     kind = ConversationKind.AGENT,
@@ -386,6 +418,16 @@ fun SidebarScreen(
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
+}
+
+private fun UiState.isSelected(kind: ConversationKind, id: String): Boolean =
+    activeConversation?.let { it.kind == kind && it.id == id } == true
+
+@Composable
+private fun conversationCardColors(selected: Boolean) = if (selected) {
+    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+} else {
+    CardDefaults.cardColors()
 }
 
 @Composable

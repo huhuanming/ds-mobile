@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +104,7 @@ import kotlinx.coroutines.withContext
 fun ChatScreen(
     state: UiState,
     conversation: ActiveConversation,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onSend: (String, List<PendingAttachment>, () -> Unit) -> Unit,
     onReportError: (String) -> Unit,
     onStop: () -> Unit,
@@ -115,7 +116,7 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var isPreparingAttachment by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -181,8 +182,10 @@ fun ChatScreen(
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         TopAppBar(
             navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
                 }
             },
             title = { Text(conversation.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -305,7 +308,7 @@ fun ChatScreen(
         // Messages list
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 760.dp).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (state.flatLayout) 16.dp else 12.dp),
         ) {

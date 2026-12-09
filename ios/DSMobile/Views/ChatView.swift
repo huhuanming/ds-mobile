@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     let conversation: ActiveConversation
+    var hidesTabBar = true
+
+    private var contentWidth: CGFloat { hidesTabBar ? .infinity : 760 }
 
     @AppStorage("chat.layout.flat") private var flatLayout = false
     @State private var draft = ""
@@ -205,6 +208,8 @@ struct ChatView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
+                    .frame(maxWidth: contentWidth)
+                    .frame(maxWidth: .infinity)
                 }
                 .defaultScrollAnchor(.bottom)
                 .onAppear {
@@ -327,6 +332,8 @@ struct ChatView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .frame(maxWidth: contentWidth)
+            .frame(maxWidth: .infinity)
             .background(Color(.systemBackground))
         }
         .photosPicker(
@@ -356,7 +363,7 @@ struct ChatView: View {
         }
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if activeBot != nil {
@@ -391,7 +398,7 @@ struct ChatView: View {
             store.openConversation(conversation)
         }
         .onDisappear {
-            store.closeConversation()
+            store.closeConversation(conversation)
         }
     }
 
