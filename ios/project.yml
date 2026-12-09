@@ -31,6 +31,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "DS Mobile"
         PRODUCT_BUNDLE_IDENTIFIER: com.dsmobile.app
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_MACCATALYST: YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": DSMobileMac.entitlements
         CODE_SIGN_STYLE: Automatic
     info:
       path: DSMobile/Info.plist

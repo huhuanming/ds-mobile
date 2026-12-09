@@ -92,6 +92,21 @@ In Xcode:
 2. Build & run onto your iPhone (`⌘R`).
 3. Open **DS Mobile**, enter your public Relay URL (`wss://ds.yourdomain.com/v1/link`) in the optional override field, and scan the **Phone App** QR code from DeepSeek Harness.
 
+### Run the iOS App on Mac
+
+Download the Mac Catalyst DMG alongside the Android APK from [GitHub Releases](https://github.com/huhuanming/ds-mobile/releases). The DMG contains a universal app for Apple Silicon and Intel Macs. It uses ad hoc signing, so macOS may block the first launch and Relay pairing lasts only for the current app session. [Apple's guide to opening apps on Mac](https://support.apple.com/en-us/102445) explains the first-launch prompt.
+
+Generate the Xcode project as above, open it, and select the **My Mac (Mac Catalyst)** destination. For a quick launch check with ad hoc signing, run these commands from `ios/`:
+
+```sh
+xcodebuild -project DSMobile.xcodeproj -scheme DSMobile -configuration Release \
+  -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath DerivedData/mac-catalyst \
+  CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
+open DerivedData/mac-catalyst/Build/Products/Release-maccatalyst/DSMobile.app
+```
+
+Pair the Mac app through the DS Bot pairing link or QR code, just as on iOS. The ad hoc build can pair for the current session. To retain pairing after quitting, select your Apple Developer team and a bundle ID registered to that team under **Signing & Capabilities**, then add **Keychain Sharing** for the Mac Catalyst destination. Build and run with the matching Mac Catalyst App Development profile so the app can save the pairing in the macOS keychain.
+
 ### 5. Build & Install the Android App
 
 The [Android APK workflow](https://github.com/huhuanming/ds-mobile/actions/workflows/android-apk.yml) builds a signed release APK on `main` and debug APKs for pull requests. Open a successful `main` run to download `ds-mobile-android-release` from **Artifacts**. Downloads are available for 7 days.
@@ -100,7 +115,7 @@ For a published APK, open [GitHub Releases](https://github.com/huhuanming/ds-mob
 
 Starting with Android 1.0.2, release builds use a consistent signing certificate. Installing over a previous release build preserves the pairing and local data. Moving from the v1.0.0 or v1.0.1 debug APK to the first signed release requires a one-time reinstall and pairing.
 
-To publish a new Android version, raise `versionName` and `versionCode` in `android/app/build.gradle.kts`, push the commit to `main`, then push the matching tag (for example, `git push origin v1.0.3` after creating it). GitHub Actions builds the tagged commit, signs it with the release key, and publishes the APK as the Latest GitHub Release. A regular build on `main` still produces a downloadable artifact.
+To publish a new version, raise `versionName` and `versionCode` in `android/app/build.gradle.kts`, push the commit to `main`, then push the matching tag. GitHub Actions builds both packages from the tagged commit, signs the Android APK with the release key, and publishes the APK and Mac DMG together as the Latest GitHub Release. A regular build on `main` still produces a downloadable Android artifact.
 
 Requires **JDK 17+** and **Android SDK (API 35)**:
 

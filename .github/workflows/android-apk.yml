@@ -1,4 +1,4 @@
-name: Android APK
+name: DS Mobile releases
 
 on:
   push:
@@ -163,9 +163,9 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish latest Android Release
+    name: Publish latest DS Mobile release
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''
-    needs: release
+    needs: [release, mac-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -194,6 +194,12 @@ jobs:
           name: ds-mobile-android-release
           path: ${{ runner.temp }}/signed-artifact
 
+      - name: Download the Mac DMG from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ds-mobile-mac-release
+          path: ${{ runner.temp }}/mac-artifact
+
       - name: Publish and verify Latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -201,4 +207,37 @@ jobs:
           SOURCE_COMMIT: ${{ needs.release.outputs.source_commit }}
         run: |
           python3 android/publish-release.py "$RELEASE_TAG" "$SOURCE_COMMIT" \
-            "$RUNNER_TEMP/signed-artifact/ds-mobile-android-release.apk"
+            "$RUNNER_TEMP/signed-artifact/ds-mobile-android-release.apk" \
+            "$RUNNER_TEMP/mac-artifact/ds-mobile-mac-release.dmg"
+
+  mac-release:
+    name: Build Mac Catalyst DMG
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''
+    needs: release
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.source_commit }}
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Build and verify the Mac DMG
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash ios/package-mac-release.sh "$RELEASE_TAG" "$RUNNER_TEMP/ds-mobile-mac-release.dmg"
+
+      - name: Upload the Mac DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ds-mobile-mac-release
+          path: ${{ runner.temp }}/ds-mobile-mac-release.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

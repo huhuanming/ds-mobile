@@ -50,8 +50,17 @@ def apk_name(tag):
     return f"ds-mobile-android-{tag}.apk"
 
 
-def release_asset(release, tag):
-    return next((asset for asset in release["assets"] if asset["name"] == apk_name(tag)), None)
+def release_asset(release, name):
+    return next((asset for asset in release["assets"] if asset["name"] == name), None)
+
+
+def file_digest(path):
+    with path.open("rb") as file:
+        return "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def asset_matches(asset, digest):
+    return asset and asset["state"] == "uploaded" and asset["size"] > 0 and asset.get("digest") == digest
 
 
 def verify_apk(apk, tag):
@@ -76,18 +85,22 @@ def verify_remote_tag(tag, commit):
 
 
 def download_apk(release, tag, destination):
-    asset = release_asset(release, tag)
+    asset = release_asset(release, apk_name(tag))
     if not asset or asset["state"] != "uploaded" or asset["size"] <= 0:
         raise ReleaseError(f"{tag} does not have an uploaded {apk_name(tag)}")
     gh("release", "download", tag, "--pattern", apk_name(tag), "--output", str(destination))
 
 
-def publish(tag, commit, apk):
+def publish(tag, commit, apk, dmg):
     release_version = version(tag)
     verify_remote_tag(tag, commit)
     version_code = verify_apk(apk, tag)
     existing = release_for_tag(tag)
     marker = f"<!-- ds-mobile-android-ci:{commit} -->"
+    dmg_name = f"ds-mobile-mac-{tag}.dmg"
+    if dmg.stat().st_size <= 0:
+        raise ReleaseError(f"{dmg} is empty")
+    dmg_digest = file_digest(dmg)
 
     with tempfile.TemporaryDirectory(prefix="ds-mobile-release-") as directory:
         temporary = Path(directory)
@@ -98,7 +111,10 @@ def publish(tag, commit, apk):
             download_apk(existing, tag, previous)
             if verify_apk(previous, tag) != version_code:
                 raise ReleaseError(f"Published {tag} has a different versionCode")
-            print(f"{tag} is already published with a valid APK: {existing['url']}")
+            published_dmg = release_asset(existing, dmg_name)
+            if not published_dmg or published_dmg["state"] != "uploaded" or published_dmg["size"] <= 0:
+                raise ReleaseError(f"Published {tag} is missing {dmg_name}")
+            print(f"{tag} is already published with the APK and DMG: {existing['url']}")
             return
 
         if existing and (marker not in existing["body"] or existing["isPrerelease"]):
@@ -115,49 +131,60 @@ def publish(tag, commit, apk):
             if version_code <= previous_code:
                 raise ReleaseError(f"versionCode {version_code} must exceed {previous_code} from {previous_tag}")
 
-        candidate = temporary / apk_name(tag)
-        shutil.copyfile(apk, candidate)
-        with candidate.open("rb") as file:
-            digest = "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+        apk_candidate = temporary / apk_name(tag)
+        dmg_candidate = temporary / dmg_name
+        shutil.copyfile(apk, apk_candidate)
+        shutil.copyfile(dmg, dmg_candidate)
+        candidates = {apk_candidate: file_digest(apk_candidate), dmg_candidate: dmg_digest}
 
         if not existing:
+            notes = (
+                f"{marker}\n\n"
+                "The Mac Catalyst DMG uses an ad hoc signature without Developer ID or Apple notarization. "
+                "Gatekeeper may block the first launch. Mac Relay pairing lasts for the current app session."
+            )
             gh("release", "create", tag, "--verify-tag", "--draft",
-               "--title", f"DS Mobile Android {tag}", "--generate-notes", "--notes", marker)
+               "--title", f"DS Mobile {tag}", "--generate-notes", "--notes", notes)
 
         staged = release_for_tag(tag)
         if not staged or not staged["isDraft"] or marker not in staged["body"]:
             raise ReleaseError(f"Expected an unpublished CI draft for {tag}")
-        asset = release_asset(staged, tag)
-        if not asset or asset["state"] != "uploaded" or asset.get("digest") != digest:
-            options = ["--clobber"] if asset else []
-            gh("release", "upload", tag, str(candidate), *options)
+        for candidate, digest in candidates.items():
+            asset = release_asset(staged, candidate.name)
+            if not asset_matches(asset, digest):
+                options = ["--clobber"] if asset else []
+                gh("release", "upload", tag, str(candidate), *options)
         staged = release_for_tag(tag)
-        asset = release_asset(staged, tag) if staged and staged["isDraft"] and marker in staged["body"] else None
-        if not asset or asset["state"] != "uploaded" or asset.get("digest") != digest:
-            raise ReleaseError(f"Uploaded APK for {tag} failed verification while still in draft")
+        if not staged or not staged["isDraft"] or marker not in staged["body"]:
+            raise ReleaseError(f"Expected an unpublished CI draft for {tag}")
+        for candidate, digest in candidates.items():
+            if not asset_matches(release_asset(staged, candidate.name), digest):
+                raise ReleaseError(f"{candidate.name} failed verification while still in draft")
 
         verify_remote_tag(tag, commit)
         gh("release", "edit", tag, "--draft=false", "--latest", "--verify-tag")
 
         for _ in range(5):
             latest = latest_release()
-            if latest and latest["tag_name"] == tag:
-                asset = release_asset(latest, tag)
-                if asset and asset["state"] == "uploaded" and asset.get("digest") == digest:
-                    print(f"Published Latest {tag}: {latest['html_url']}")
-                    return
+            if latest and latest["tag_name"] == tag and all(
+                asset_matches(release_asset(latest, candidate.name), digest)
+                for candidate, digest in candidates.items()
+            ):
+                print(f"Published Latest {tag}: {latest['html_url']}")
+                return
             time.sleep(2)
-        raise ReleaseError(f"Published {tag}, but the Latest API did not return the verified APK")
+        raise ReleaseError(f"Published {tag}, but the Latest API did not return both verified assets")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Publish a signed DS Mobile APK to GitHub Releases")
+    parser = argparse.ArgumentParser(description="Publish the DS Mobile APK and Mac DMG to GitHub Releases")
     parser.add_argument("tag")
     parser.add_argument("commit")
     parser.add_argument("apk", type=Path)
+    parser.add_argument("dmg", type=Path)
     args = parser.parse_args()
     try:
-        publish(args.tag, args.commit, args.apk)
-    except (ReleaseError, subprocess.CalledProcessError) as error:
+        publish(args.tag, args.commit, args.apk, args.dmg)
+    except (ReleaseError, OSError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

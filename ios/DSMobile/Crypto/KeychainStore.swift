@@ -20,7 +20,11 @@ struct PairedHostConfig: Codable, Equatable {
 
 final class KeychainStore {
     static let shared = KeychainStore()
+    #if targetEnvironment(macCatalyst)
+    private let service = "\(Bundle.main.bundleIdentifier ?? "com.dsmobile.app").mac.keychain"
+    #else
     private let service = "com.dsmobile.app.keychain"
+    #endif
 
     private let identityAccount = "local-device-identity-v1"
     private let hostAccount = "paired-host-config-v1"
