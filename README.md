@@ -94,7 +94,7 @@ In Xcode:
 
 ### Run the iOS App on Mac
 
-Download the Mac Catalyst DMG alongside the Android APK from [GitHub Releases](https://github.com/huhuanming/ds-mobile/releases). The DMG contains a universal app for Apple Silicon and Intel Macs. It uses ad hoc signing, so macOS may block the first launch and Relay pairing lasts only for the current app session. [Apple's guide to opening apps on Mac](https://support.apple.com/en-us/102445) explains the first-launch prompt.
+Download the Mac Catalyst DMG alongside the Android APK from [GitHub Releases](https://github.com/huhuanming/ds-mobile/releases). The DMG contains a universal app for Apple Silicon and Intel Macs. It uses ad hoc signing, so macOS may block the first launch. [Apple's guide to opening apps on Mac](https://support.apple.com/en-us/102445) explains the first-launch prompt.
 
 Generate the Xcode project as above, open it, and select the **My Mac (Mac Catalyst)** destination. For a quick launch check with ad hoc signing, run these commands from `ios/`:
 
@@ -105,7 +105,7 @@ xcodebuild -project DSMobile.xcodeproj -scheme DSMobile -configuration Release \
 open DerivedData/mac-catalyst/Build/Products/Release-maccatalyst/DSMobile.app
 ```
 
-Pair the Mac app through the DS Bot pairing link or QR code, just as on iOS. The ad hoc build can pair for the current session. To retain pairing after quitting, select your Apple Developer team and a bundle ID registered to that team under **Signing & Capabilities**, then add **Keychain Sharing** for the Mac Catalyst destination. Build and run with the matching Mac Catalyst App Development profile so the app can save the pairing in the macOS keychain.
+Pair the Mac app through the DS Bot pairing link or QR code, just as on iOS. Starting with v1.0.7, the ad hoc build uses the Secure Enclave to encrypt Relay credentials on supported Macs and reconnects after relaunch. On Macs without a Secure Enclave, a provisioning profile with Keychain Sharing is required to retain pairing after quitting. For a signed development build, select your Apple Developer team and bundle ID under **Signing & Capabilities**, add **Keychain Sharing** for the Mac Catalyst destination, and use the matching Mac Catalyst App Development profile.
 
 ### 5. Build & Install the Android App
 

@@ -141,7 +141,8 @@ def publish(tag, commit, apk, dmg):
             notes = (
                 f"{marker}\n\n"
                 "The Mac Catalyst DMG uses an ad hoc signature without Developer ID or Apple notarization. "
-                "Gatekeeper may block the first launch. Mac Relay pairing lasts for the current app session."
+                "Gatekeeper may block the first launch. Relay pairing survives relaunch on Macs with a Secure Enclave. "
+                "On other Macs this build retains pairing for the current app session."
             )
             gh("release", "create", tag, "--verify-tag", "--draft",
                "--title", f"DS Mobile {tag}", "--generate-notes", "--notes", notes)

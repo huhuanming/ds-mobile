@@ -16,12 +16,14 @@ struct PairedHostConfig: Codable, Equatable {
     let hostPublicKey: String
     var hostName: String
     var pendingPairingCode: String?
+    let identityDeviceId: String?
 }
 
 final class KeychainStore {
     static let shared = KeychainStore()
     #if targetEnvironment(macCatalyst)
     private let service = "\(Bundle.main.bundleIdentifier ?? "com.dsmobile.app").mac.keychain"
+    private var catalystCredentials: CatalystCredentialStore { CatalystCredentialStore(service: service) }
     #else
     private let service = "com.dsmobile.app.keychain"
     #endif
@@ -29,8 +31,12 @@ final class KeychainStore {
     private let identityAccount = "local-device-identity-v1"
     private let hostAccount = "paired-host-config-v1"
 
+    func loadIdentity() -> LocalDeviceIdentity? {
+        read(account: identityAccount)
+    }
+
     func loadOrCreateIdentity() -> LocalDeviceIdentity {
-        if let existing: LocalDeviceIdentity = read(account: identityAccount) {
+        if let existing = loadIdentity() {
             return existing
         }
         let priv = Curve25519.KeyAgreement.PrivateKey()
@@ -47,8 +53,10 @@ final class KeychainStore {
         return identity
     }
 
-    func loadPairedHost() -> PairedHostConfig? {
-        read(account: hostAccount)
+    func loadPairedHost(for identity: LocalDeviceIdentity) -> PairedHostConfig? {
+        guard let host: PairedHostConfig = read(account: hostAccount),
+              host.identityDeviceId == nil || host.identityDeviceId == identity.deviceId else { return nil }
+        return host
     }
 
     func savePairedHost(_ config: PairedHostConfig) {
@@ -61,36 +69,55 @@ final class KeychainStore {
 
     private func save<T: Encodable>(_ value: T, account: String) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        delete(account: account)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+        let query = itemQuery(account: account)
+        let values: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: data,
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        #if targetEnvironment(simulator)
+        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            let newItem = query.merging(values) { _, new in new }
+            status = SecItemAdd(newItem as CFDictionary, nil)
+            if status == errSecDuplicateItem {
+                status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+            }
+        }
+        #if targetEnvironment(macCatalyst)
+        if status == errSecMissingEntitlement {
+            catalystCredentials.save(data, account: account)
+        } else if status == errSecSuccess {
+            catalystCredentials.remove(account: account)
+        }
+        #elseif targetEnvironment(simulator)
         if status == errSecMissingEntitlement {
             UserDefaults.standard.set(data, forKey: "\(service).\(account)")
         }
         #endif
     }
 
-    private func read<T: Decodable>(account: String) -> T? {
-        let query: [String: Any] = [
+    private func itemQuery(account: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+    }
+
+    private func read<T: Decodable>(account: String) -> T? {
+        var query = itemQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess, let data = item as? Data {
             return try? JSONDecoder().decode(T.self, from: data)
         }
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(macCatalyst)
+        if status == errSecMissingEntitlement || status == errSecItemNotFound,
+           let data = catalystCredentials.read(account: account) {
+            return try? JSONDecoder().decode(T.self, from: data)
+        }
+        #elseif targetEnvironment(simulator)
         if status == errSecMissingEntitlement,
            let data = UserDefaults.standard.data(forKey: "\(service).\(account)") {
             return try? JSONDecoder().decode(T.self, from: data)
@@ -100,13 +127,11 @@ final class KeychainStore {
     }
 
     private func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        let query = itemQuery(account: account)
         SecItemDelete(query as CFDictionary)
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(macCatalyst)
+        catalystCredentials.remove(account: account)
+        #elseif targetEnvironment(simulator)
         UserDefaults.standard.removeObject(forKey: "\(service).\(account)")
         #endif
     }

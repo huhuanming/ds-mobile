@@ -38,8 +38,8 @@ final class BackgroundSyncManager {
     }
 
     private func performSilentSync() async -> Bool {
-        guard let host = KeychainStore.shared.loadPairedHost() else { return true }
-        let identity = KeychainStore.shared.loadOrCreateIdentity()
+        guard let identity = KeychainStore.shared.loadIdentity(),
+              let host = KeychainStore.shared.loadPairedHost(for: identity) else { return true }
         let cached = LocalCacheStore.shared.loadTeam(hostDeviceId: host.hostDeviceId)
 
         let client = RelayClient(identity: identity, host: host)

@@ -62,7 +62,7 @@ final class AppStore: ObservableObject {
     init() {
         let id = KeychainStore.shared.loadOrCreateIdentity()
         self.identity = id
-        self.pairedHost = KeychainStore.shared.loadPairedHost()
+        self.pairedHost = KeychainStore.shared.loadPairedHost(for: id)
 
         // 0ms cold-start hydration from local disk cache
         if let host = self.pairedHost, let cached = LocalCacheStore.shared.loadTeam(hostDeviceId: host.hostDeviceId) {
@@ -105,7 +105,8 @@ final class AppStore: ObservableObject {
             hostDeviceId: offer.hostDeviceId,
             hostPublicKey: offer.hostPublicKey,
             hostName: offer.hostName,
-            pendingPairingCode: offer.pairingCode
+            pendingPairingCode: offer.pairingCode,
+            identityDeviceId: identity.deviceId
         )
         KeychainStore.shared.savePairedHost(config)
         self.pairedHost = config
