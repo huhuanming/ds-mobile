@@ -21,11 +21,15 @@ struct MarkdownMessageView: View {
             ForEach(parseBlocks(text)) { block in
                 switch block {
                 case .prose(_, let content):
+                    #if targetEnvironment(macCatalyst)
+                    CatalystSelectableChatText(text: content, markdown: true)
+                    #else
                     Text(LocalizedStringKey(content))
                         .font(.body)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    #endif
 
                 case .code(_, let language, let code):
                     CodeBlockCard(language: language, code: code)
@@ -115,11 +119,17 @@ private struct CodeBlockCard: View {
             .background(Color(white: 0.14))
 
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.94))
-                    .textSelection(.enabled)
-                    .padding(12)
+                Group {
+                    #if targetEnvironment(macCatalyst)
+                    CatalystSelectableChatText(text: code, color: UIColor(white: 0.94, alpha: 1), style: .footnote, monospaced: true)
+                    #else
+                    Text(code)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(Color(white: 0.94))
+                        .textSelection(.enabled)
+                    #endif
+                }
+                .padding(12)
             }
             .background(Color(white: 0.10))
         }

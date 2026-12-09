@@ -17,7 +17,6 @@ struct ChatView: View {
     @State private var showFileImporter = false
     @State private var isPreparingAttachment = false
     @State private var showBotDetail = false
-    @FocusState private var composerFocused: Bool
 
     private var activeBot: BotItem? {
         guard conversation.kind == .bot else { return nil }
@@ -286,12 +285,18 @@ struct ChatView: View {
                 }
                 .disabled(store.isSending || isPreparingAttachment)
 
-                TextField("给 \(conversation.title) 发消息...", text: $draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .focused($composerFocused)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                Group {
+                    let prompt = "给 \(conversation.title) 发消息..."
+                    #if targetEnvironment(macCatalyst)
+                    CatalystChatComposer(prompt: prompt, text: $draft)
+                    #else
+                    TextField(prompt, text: $draft, axis: .vertical)
+                        .lineLimit(1...5)
+                    #endif
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                 if isWorking {
                     Button {
@@ -575,13 +580,19 @@ private struct MessageRowView: View {
                         }
                     }
                     if !message.text.isEmpty {
-                        Text(message.text)
-                            .font(.body)
-                            .foregroundStyle(.white)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color.dsAccent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        Group {
+                            #if targetEnvironment(macCatalyst)
+                            CatalystSelectableChatText(text: message.text, color: .white)
+                            #else
+                            Text(message.text)
+                                .font(.body)
+                                .foregroundStyle(.white)
+                                .textSelection(.enabled)
+                            #endif
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.dsAccent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
                 }
             }
